@@ -27,8 +27,6 @@ jobs:
       - name: Run pure-Rust unit tests
         run: cargo test --manifest-path rust_core/Cargo.toml --no-default-features
       - name: Build PyO3 release extension
-        env:
-          PYO3_PYTHON: ${{ pythonLocation }}/python
         run: python scripts/build_rust.py
 
   python-suite:

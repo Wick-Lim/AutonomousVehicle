@@ -4,9 +4,9 @@
   <a href="README.md">🇺🇸 English</a> &nbsp;|&nbsp; <b>🇰🇷 한국어</b> &nbsp;|&nbsp; <a href="https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving">📰 alphaXiv</a> &nbsp;|&nbsp; <a href="paper/main_ko.pdf">📕 논문 (PDF KO)</a> &nbsp;|&nbsp; <a href="paper/main.pdf">📕 Paper (PDF EN)</a> &nbsp;|&nbsp; <a href="paper/main_ko.tex">📄 LaTeX Source</a>
 </p>
 
-> *Sub-40ms Non-Autoregressive Closed-Loop Autonomous Driving in CARLA 0.9.16 & MetaDrive 0.4.3 powered by Frozen DINOv2 & Laya*
+> *Sub-40ms Non-Autoregressive Closed-Loop Autonomous Driving in CARLA 0.9.16 & MetaDrive 0.4.3 powered by Frozen DINOv2, Frozen Laya, Native PyO3 Rust Control, 360° Radar Fusion, Mapless Corridor Tracking & Closed-Loop RL*
 
-**AutonomousVehicle**은 3D 자율주행 시뮬레이터(**CARLA 0.9.16** 및 **MetaDrive 0.4.3**) 환경에서 동결된 자기지도 공간 인지 비전 백본(**DINOv2**, `facebook/dinov2-base`, $86.58\text{M}$)과 동결된 비자기회귀(Non-Autoregressive) 의사결정 트랜스포머(**Laya**, `convaiinnovations/laya`, $395.21\text{M}$)를 $4 \times 9$ 시공간 어댑터($4.23\text{M}$ 파라미터 / $4,232,991$ 학습 가중치: $1.85\text{M}$ 공간 MLP, $1.05\text{M}$ $\Delta n_t$-정규화 시간 차분 게이트, $1.05\text{M}$ 분리형 보조 인지 헤드, $0.28\text{M}$ 판독·6-WP 궤적 헤드)로 결합하고, 다중 모드 측위(`hd_map`, `hybrid_fallback`, `mapless_vision`), 360° 4D 도플러 비전–레이더–사각지대(BSM) 융합(`vision_radar_fusion`), 규칙 기반 안전 실드, 운동학적 경로 추종 제어기를 통합한 실시간 하이브리드 폐루프 자율주행 R&D 프로젝트입니다. **단 한 번의 동기화된 순전파+제어 패스($32.85\text{ ms}$, $30.4\text{ FPS}$; 기본 $31.67\text{ ms}$; 센서$\to$액추에이터 AoI 평균 $39.25\text{ ms}$, P99 $44.12\text{ ms}$)** 안에 **14-웨이포인트($28\text{ m}$) 공간 5차 스플라인 전이**, **전역 Point-to-Point 실시간 동적 A\* 재탐색 및 도로 폐쇄 장애물 우회 접합**, **추가 학습 가중치 0개의 순수 비전 맵리스 주행 통로 추정기(`MaplessVisionCorridorEstimator`)**, **5-샘플($0.20\text{ s}$ 구간) 타임스탬프 인지 최소제곱(OLS) 선행차 속도 추정**, **선행차·보행자 분리형 거리 추정 헤드**, **정차-재출발(Stop-and-Go) 등시간 차간거리(CTH) ACC**를 실행합니다.
+**AutonomousVehicle**은 3D 자율주행 시뮬레이터(**CARLA 0.9.16** 및 **MetaDrive 0.4.3**) 환경에서 동결된 자기지도 공간 인지 비전 백본(**DINOv2**, `facebook/dinov2-base`, $86.58\text{M}$)과 동결된 비자기회귀(Non-Autoregressive) 의사결정 트랜스포머(**Laya**, `convaiinnovations/laya`, $395.21\text{M}$)를 $4 \times 9$ 시공간 어댑터(**정확히 $4,232,991$ 학습 가중치 / $4.23\text{M}$ 파라미터, $1.92\text{ GB}$ VRAM**: $1.85\text{M}$ 공간 MLP, $1.05\text{M}$ $\Delta n_t$-정규화 시간 차분 게이트, $1.05\text{M}$ 분리형 보조 인지 헤드, $0.28\text{M}$ 판독·6-WP 궤적 헤드)로 결합한 실시간 폐루프 자율주행 R&D 프레임워크입니다. **단 한 번의 동기화된 순전파+제어 패스($32.85\text{ ms}$, $30.4\text{ FPS}$; 센서$\to$액추에이터 AoI 평균 $39.25\text{ ms}$, P99 $44.12\text{ ms}$)** 안에 **네이티브 `PyO3` Rust 안전실드·제어 코어(`rust_core`, 스텝당 $8.88\,\mu\text{s}$, $12.8$배 가속; 순수 Rust $0.336\,\mu\text{s}$)**, **14-노드($28\text{ m}$) 공간 5차 스플라인 전이**, **360° 4D 도플러 비전–레이더–사각지대(BSM) 융합(`vision_radar_fusion`)**, **전역 Point-to-Point 동적 A\* 도로 폐쇄 우회 접합**, **무파라미터 순수 비전 맵리스 코리더 추종(`MaplessVisionCorridorEstimator`)**, **5-샘플 타임스탬프 인지 OLS 상대속도 추정**, **Stop-and-Go CTH-ACC/AEB**로 구성된 **하이브리드 프로덕션 제어(`Shield ON`)**뿐 아니라, **16,106개 혼합 프레임(MetaDrive-DAgger + 분리된 CARLA `Town01_Opt`/`Town05_Opt`)** 및 **16,384스텝 KL-앵커 폐루프 PPO/GRPO 강화학습**으로 학습된 **장애물 인지 직접 종단간 신경망 궤적 제어(`pure_e2e_trajectory`, `Shield OFF`)**, **NAVSIM `PDMS` 평가**, **CARLA Leaderboard 2.0 / Bench2Drive `Track.SENSORS` 에이전트(`DINOv2LayaLeaderboardAgent`)**를 통합 지원합니다.
 
 ---
 
@@ -45,11 +45,11 @@
 
 | 단계 | 모듈명 | 세부 기술 규격 | 입력 (Input) | 출력 (Output) | 학습 여부 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. 환경** | `CarlaWrapper` / `MetaDriveWrapper` | CARLA 0.9.16 (`Town10HD_Opt`, `Town03`, $20\text{ Hz}$ 동기 모드) 및 MetaDrive 0.4.3 ($100\text{ Hz}$ 물리 + `decision_repeat=5` $\mapsto 20\text{ Hz}$) | `carla.VehicleControl` / `[Steering, Throttle/Brake]` | $196 \times 392$ 와이드 RGB + 정형 텔레메트리 JSON | 환경 (고정) |
+| **1. 환경 및 물리 리얼리즘** | `CarlaWrapper` / `MetaDriveWrapper` / `RealisticSimEnvWrapper` | CARLA 0.9.16 (`Town01_Opt`–`Town10HD_Opt`, $20\text{ Hz}$ 동기, P2P A\*) 및 MetaDrive 0.4.3 ($100\text{ Hz}$ 물리 + `decision_repeat=5` $\mapsto 20\text{ Hz}$) + 360° 4D 도플러/BSM, 서보 지연·SOTIF 결함 | `carla.VehicleControl` / `[Steering, Throttle/Brake]` | $196 \times 392$ 와이드 RGB + 정형 텔레메트리 JSON + 자차 BEV 레이더 | 환경 (고정) |
 | **2. 시각 인지** | `DINOv2Backbone` | `facebook/dinov2-base` ($86.58\text{M}$), 패치 크기 $14 \times 14$ | $(B, 3, 196, 392)$ RGB 텐서 | $14 \times 28 = 392$개 패치 특징 벡터 (`768`차원) | **동결 (Freeze)** |
 | **3. 시공간 정렬 및 보조 인지** | `SpatialProjector` + `AuxiliaryPerceptionHead` | `AdaptiveAvgPool2d(4, 9)` + 2D 위치 임베딩 + 스텝 정규화 시간 게이트($\Delta V_t / \Delta n_t$) + 분리형 보조 인지 헤드($\hat{d}_{\text{lead}}, \hat{d}_{\text{ped}}, \hat{\dot{d}}_{\text{vis}}$) | $(B, 392, 768)$ 패치 벡터 | **36개 시공간 시각 토큰 (`1024`차원)** + 선행차·보행자 거리, 상대속도, 신호등, 전측방 점유 예측 | **집중 학습 ($3.95\text{M}$)** |
-| **4. 전술 판단 및 궤적 예측** | `LayaPilot` | `convaiinnovations/laya` ($395.21\text{M}$ 비자기회귀 트랜스포머) + 판독 및 6-WP 궤적 헤드 | `[CLS]` + 36개 시각 토큰 + 32개 텔레메트리 토큰 (`inputs_embeds`) | `maneuver`, `speed_level`, `emergency_brake` + **6-WP 곡률 정규화 궤적 $\hat{\tau}_{1:6}$ ($3.0\text{ s}$)** | **백본 동결 / 헤드 학습 ($0.28\text{M}$)** |
-| **5. 안전 실드 및 경로 추종** | `SafetyShieldPID` | 보정 안전 실드 + $1.5\text{ s}$ 전측방 점유 래치 + $0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$ 곡률 피드포워드 + Stop-and-Go CTH-ACC 및 상대속도 연동 AEB | Laya 의사결정, $\hat{\tau}_{1:6}$ 및 보정 확률 | 최종 `[Steering (-1~1), Throttle/Brake (-1~1)]` / `VehicleControl` | 규칙·기구학 PID 제어 |
+| **4. 전술 판단 및 궤적 예측** | `LayaPilot` | `convaiinnovations/laya` ($395.21\text{M}$ 비자기회귀 트랜스포머) + 판독 및 이중 모드 6-WP 궤적 헤드(`hybrid_prior` / `pure_neural`) | `[CLS]` + 36개 시각 토큰 + 32개 텔레메트리 토큰 (`inputs_embeds`) | `maneuver`, `speed_level`, `emergency_brake` + **6-WP 궤적 $\hat{\tau}_{1:6}$ ($3.0\text{ s}$: 곡률 정규화기 또는 장애물 인지 E2E)** | **백본 동결 / 헤드 학습 ($0.28\text{M}$)** |
+| **5. 안전 실드 및 제어 코어** | `RustSafetyShieldPID` (`rust_core`) / `PureE2ETrajectoryTracker` | 네이티브 `PyO3` Rust 실드 + 28m 5차 스플라인 + $0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$ FF + Stop-and-Go CTH-ACC/AEB ($8.88\,\mu\text{s}$/step) **또는** HD맵 무의존 신경망 6-WP Pure-Pursuit (`Shield OFF`) | Laya 의사결정, $\hat{\tau}_{1:6}$ 및 보정 확률 | 최종 `[Steering (-1~1), Throttle/Brake (-1~1)]` / `VehicleControl` | 네이티브 Rust 규칙/PID 또는 신경망 E2E |
 
 ---
 
@@ -68,7 +68,7 @@
 * **`maneuver` (`choice`):** `keep_lane`, `change_left`, `change_right`, `follow_lead`
 * **`speed_level` (`score`):** `0` ($0\text{ km/h}$), `1` ($20\text{ km/h}$), `2` ($40\text{ km/h}$), `3` ($65\text{ km/h}$)
 * **`emergency_brake` (`noul`):** 온도 보정된 긴급 제동 확률 $\hat{p}_{\text{AEB}} \in [0.0, 1.0]$
-* **`trajectory` (`6-WP`):** $\hat{\tau}_t = \{(\hat{x}_k, \hat{y}_k, \hat{v}_k)\}_{k=1}^{6}$ ($t_k = 0.5k\text{ s}$), HD 맵 곡률과 $\kappa_{\text{eff}} = 0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$로 블렌딩되어 곡률 정규화기 역할 수행 (최소 장애물 이격거리 $+0.24\text{ m}$, 횡방향 저크 $-14.2\%$ 개선)
+* **`trajectory` (`6-WP`):** $\hat{\tau}_t = \{(\hat{x}_k, \hat{y}_k, \hat{v}_k)\}_{k=1}^{6}$ ($t_k = 0.5k\text{ s}$), **`hybrid_prior` (`residual_regularizer`)** 모드에서는 $\kappa_{\text{eff}} = 0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$로 블렌딩되어 곡률 정규화기로 작동하며($+0.24\text{ m}$ 여유 거리, $-14.2\%$ 횡방향 저크), **`pure_neural` (`obstacle_aware_e2e`)** 모드에서는 단조 전방 변위와 $[-4.5, +4.5]\text{ m}$ 횡방향 회피를 직접 디코딩하여 `PureE2ETrajectoryTracker`(`Shield OFF`, HD맵 PID 무의존)를 구동합니다.
 
 ### 2.3. 안전 게이팅 실드, 상대속도 연동 AEB 적용 영역 분리 및 Stop-and-Go CTH-ACC
 1. **Rule 1 (상대속도 연동 기구학적 AEB 및 2개 속도 영역 분리):**
@@ -83,6 +83,13 @@
 4. **히스테리시스 기반 정차-재출발(Stop-and-Go) CTH-ACC:**
    $$d^*(v_{\text{ego}}) = 8.0 + 1.2\left(\frac{v_{\text{ego}}}{3.6}\right), \quad v_{\text{ACC}} = \text{clip}\big(v_{\text{lead}} + 0.85(d_{\text{lead}} - d^*(v_{\text{ego}})),\; 0,\; \min(35.0, v_{\text{lead}} + 6.0)\big)$$
    $v_{\text{lead}} = 0\text{ km/h}$까지 전 속도 영역에서 연속 작동하며, $v_{\text{lead}} < 2.0\text{ km/h}, d_{\text{lead}} \le 8.5\text{ m}$에서 정차 유지(`stop_hold`, $u_{\text{tb}} = -0.35$)를 활성화하고 $v_{\text{lead}} \ge 3.5\text{ km/h}$ 또는 $d_{\text{lead}} \ge 9.5\text{ m}$에서 해제합니다(AEB–ACC 채터링 $0$회, 재출발 지연 $0.20\text{ s}$).
+
+### 2.4. 장애물 인지 직접 종단간(E2E) 궤적 디코딩 및 안정화 폐루프 강화학습 (`PPO` vs. `GRPO`)
+**`4,232,991`개 학습 가중치 불변량**을 엄격히 유지한 채 직접 신경망 궤적 계획(`trajectory_mode="pure_neural"`) 및 폐루프 RL 파인튜닝을 지원합니다:
+* **단조 신경망 6-WP 매개변수화 (`src/models/laya_pilot.py`):**
+  $$\hat{v}_k = 70\,\sigma(z_{k,2}), \quad \Delta\hat{x}_k = \text{softplus}\!\left(\frac{\hat{v}_k}{7.2} + 1.5\tanh(z_{k,0})\right), \quad \hat{x}_k = \sum_{j=1}^{k}\Delta\hat{x}_j, \quad \hat{y}_k = 4.5\tanh(z_{k,1})$$
+* **Stage-1 혼합 DAgger + 분리 CARLA 타운 학습 (`scripts/07_train_e2e_trajectory.py`):** **16,106개 실제 프레임**(`14,208` 학습 / `1,898` 비증강 검증: MetaDrive `11,000`프레임 중 DAgger 복구 `1,416`개 + 학습 전용 반사실적 회피 쌍 `53`세트, 평가 타운 `Town10HD_Opt`/`Town03_Opt`/`Town04_Opt`와 분리된 CARLA `Town01_Opt`/`Town05_Opt` `5,000`프레임)에서 미분 가능 타원체 장애물 척력 손실($w_{\text{coll}}=18.0, w_{\text{lane}}=2.0$, 여유 $0.65\text{ m}$)로 학습하며 시간 게이트($\lvert\alpha_{\text{temp}}\rvert: 0 \to 0.169$)를 활성화합니다.
+* **Stage-2 KL-앵커 폐루프 PPO 및 GRPO (`scripts/08_finetune_rl.py`):** 기준 정책 $\pi_{\text{ref}} = \texttt{stage1\_e2e\_v2}$($\beta_{\text{KL}}=0.03$) 하에 **16,384스텝 폐루프 MetaDrive 롤아웃**(`ActuatorRealism=ON`, `Shield OFF`)을 수행하며, 시간 융합 전 `raw_visual_tokens` 캐싱, `nn.Dropout` `.eval()` 고정, 배치 패딩 정합 `old_log_prob` 재계산($r_t \equiv 1$), KL 조기 종료($\text{KL}_{\text{approx}} \le 0.03$, 클리핑 비율 `0.93` $\to$ `0.23–0.33` PPO / `0.20–0.42` GRPO)를 적용했습니다. 모든 프로파일(`v12_il_baseline`, `stage1_e2e_v2`, `stage2_e2e_ppo`, `stage2_e2e_grpo`, `stage2_e2e_rl`)은 `/cockpit` 및 CLI에서 즉시 전환할 수 있습니다.
 
 ---
 
@@ -354,15 +361,16 @@ MetaDrive 3-블록 연속 절차적 도로망, CARLA 3개 도시(`Town10HD_Opt`,
 ## 6. 저자 및 인용 (Author & Citation)
 
 * **저자 (Author):** **Wick-Lim** ([wicklim90@gmail.com](mailto:wicklim90@gmail.com))
-* **논문 (alphaXiv Exclusive):** [https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving](https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving)
+* **논문 원고 PDF:** [paper/main_ko.pdf](paper/main_ko.pdf) (국문) · [paper/main.pdf](paper/main.pdf) (영문)
+* **alphaXiv 프리프린트:** [https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving](https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving)
 * **GitHub:** [https://github.com/Wick-Lim/AutonomousVehicle](https://github.com/Wick-Lim/AutonomousVehicle)
 
 ```bibtex
 @article{wicklim2026autonomousvehicle,
-  title   = {Real-Time Closed-Loop Driving with Frozen DINOv2-Laya Spatial Pooling and Quintic Path Tracking},
+  title   = {Real-Time Closed-Loop Driving with Frozen DINOv2-Laya Spatial Pooling, 360-Degree Radar Fusion, Mapless Corridor Tracking, and Closed-Loop RL},
   author  = {Wick-Lim},
   year    = {2026},
-  url     = {https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving},
-  note    = {Code available at https://github.com/Wick-Lim/AutonomousVehicle}
+  url     = {https://github.com/Wick-Lim/AutonomousVehicle},
+  note    = {Preprint: https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving}
 }
 ```

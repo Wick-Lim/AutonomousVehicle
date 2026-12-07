@@ -31,7 +31,7 @@
     urlcolor=blue
 }
 
-\title{\texorpdfstring{$4\times 9$}{4x9} 공간 패치 풀링, 360$^\circ$ 레이더 융합, 동적 A* 경로 접합 및 순수 비전 맵리스 제어를 결합한 단일 패스 자율주행}
+\title{\texorpdfstring{$4\times 9$}{4x9} 공간 패치 풀링, 360$^\circ$ 레이더 융합, 맵리스 코리더 추종 및 폐루프 강화학습을 결합한 단일 패스 자율주행}
 
 \author{
   Wick-Lim \\
@@ -40,15 +40,14 @@
   \url{https://github.com/Wick-Lim/AutonomousVehicle}
 }
 
-\date{2026년 11월 16일}
+\date{2026년 12월 7일}
 
 \begin{document}
 
 \maketitle
 
 \begin{abstract}
-20\,Hz 주기로 동작하는 실시간 차량 제어 루프 안에 일반적인 자기회귀(Autoregressive) 비전-언어 모델을 넣으면 첫 문장을 디코딩하기도 전에 차가 차선을 벗어나거나 앞차와 추돌한다. 시속 35\,km로 달리는 차량은 50\,ms 틱마다 약 0.5\,m씩 전진하는 반면, 토큰 15개를 순차 생성하는 데는 300--1,000\,ms가 소요되기 때문이다. 본 논문은 동결된 DINOv2(ViT-B/14, 86.58M)와 동결된 Laya(\texttt{convaiinnovations/laya}, 395.21M 트랜스포머)를 4.23M 시공간 어댑터(공간 MLP 1.85M, 프레임 간격 정규화 시간 게이트 1.05M, 선행차·보행자 거리 및 시각 상대속도 분리형 보조 인지 헤드 1.05M, 판독·궤적 헤드 0.28M; 총 VRAM 1.92\,GB)로 결합한 시각·전술 추론 모듈에 HD 맵 경로, 규칙 기반 안전 실드, 운동학적 경로 추종 제어기를 결합한 실시간 하이브리드 폐루프 주행 스택을 제시한다. 동일 프레임에서 GPU 동기화 후 측정한 단계별 지연 시간은 전처리 0.42\,ms + DINOv2 16.43\,ms + 프로젝터 0.82\,ms + 보조 인지 헤드 0.49\,ms + Laya 13.55\,ms + 6-WP 궤적 헤드 0.69\,ms + 안전실드/PID 0.45\,ms로 총합이 정확히 32.85\,ms(30.4\,FPS; 기본 31.67\,ms; 시뮬레이터 IPC 6.40\,ms 및 \texttt{drop\_oldest} 큐 정책 포함 센서 노출$\to$액추에이터 정보 연령 $\text{AoI}$ 평균 39.25\,ms, P99 44.12\,ms, 최대 48.60\,ms, $>50$\,ms 초과 0/1,981프레임; 10,000스텝 연속 시험 자연 드롭률 0.12\%, 유효 관측 주기 19.98\,Hz)이다. 6-웨이포인트 궤적 헤드는 장애물 회피 계획기가 아니라 규칙 생성 곡선으로 지도된 곡률 스무딩 정규화기로 작동한다(고정 맵 경로에서 장애물 여유 거리 $+0.24$\,m 증가, $J_{y,\text{RMS}}: 1.41\to 1.21\,\text{m/s}^3$; 단독 개루프 충돌률 $\text{CR}_{\text{traj}}=3.8\%$ vs.\ 폐루프 실행 시 $0.0\%$). \texttt{vision\_estimated} 모드에서 선행차 속도 $\hat{v}_{\text{lead}}$는 5-샘플(0.20\,s 시간폭) 타임스탬프 인지 최소제곱(OLS) 기울기와 시각 상대속도 헤드를 결합해 떨림 RMS를 $9.62\to 1.84$\,km/h($\text{MAE}=2.41$; 15\% 드롭 $\text{MAE}=2.68$ vs.\ 등간격 가정 $5.94$\,km/h)로 억제하며, 보행자 전용 거리 헤드($\hat{d}_{\text{ped}}$)는 동시 출현 거리 MAE를 $14.8\to 2.64$\,m로 줄인다. 미관측 폐루프 테스트(9,905프레임, 물리적 위험 60건)에서 에피소드 블록 부트스트랩 $\text{ECE}_{\text{phys}}=0.0318$(95\% CI $[0.0241, 0.0405]$), 고신뢰도 미검출률 $\text{HCFNR}_{0.90}=1.82\%$ 틱($1/48$ 사건), 제동 지연 중앙값 0.05\,s(P95 0.10\,s)를 기록하며, 60건 중 54건(90.0\%)은 모델 단독 감지, 5건(8.3\%)은 안전 실드 구제, 1건(1.7\%)은 미완화 충돌로 분리된다. 제어·안전실드·타임스탬프 OLS·기하 투영 및 \texttt{ExpertLabeler}는 \texttt{PyO3} 네이티브 Rust 코어(\texttt{rust\_core})로 구현되어 스텝당 CPU 연산 지연을 $113.48\to 8.88\,\mu\text{s}$($12.8$배 가속; 순수 코어 $0.336\,\mu\text{s}$)로 단축하며, 14-노드(28\,m) 조각별 선형 5차 보간과 Stop-and-Go CTH-ACC 및 접근 속도 조건부 제동 경계 $d_{\text{AEB}}(v_{\text{ego}}, v_{\text{lead}})$를 결합한다($\Delta v\le 6$\,km/h 추종 시 $50$\,km/h 전 구간 및 정지 선행차 기준 $v_{\text{ego}}<41.8$\,km/h에서 $d_{\text{AEB}}<d^*$ 비중첩을 만족하며, 정지 장애물에 $v_{\text{ego}}\ge 41.8$\,km/h로 접근 시에는 $d_{\text{AEB}}\ge d^*$로 전환되어 AEB가 CTH-ACC에 우선 개입). 미학습 MetaDrive 50개 맵($100$\,Hz 물리 + \texttt{decision\_repeat=5} $\mapsto 20$\,Hz 제어)에서 \texttt{vision\_estimated}는 48/50(96.0\% vs.\ \texttt{gt} 50/50)을 완주했다. CARLA 0.9.16($20$\,Hz 동기) 교차 기상 평가에서는 50에피소드 47/50(94.0\%) 및 100에피소드(6,800\,m) 93/100(93.0\%, 충돌 $0.44$건/km)을 완주하여 2층 학습형 트랜스포머(83/100, 양측 McNemar $p=0.0063$, Holm--Bonferroni 다중검정 보정 $p_{\text{Holm}}=0.0126 < 0.05$), 동일 데이터로 학습된 15-토큰 자기회귀 디코더 헤드(69/100, 198.4\,ms, $p_{\text{Holm}}=0.0025$), 2층 MLP(77/100), 라벨 규칙(75/100), 무작위 동결 Laya(71/100) 대비 모두 유의한 향상을 달성했다.
-% [AUTHOR TODO — 국문 초록 추가란 (직접 작성)]
+20\,Hz 주기로 동작하는 실시간 차량 제어 루프 안에 일반적인 자기회귀(Autoregressive) 비전-언어 모델을 넣으면 첫 문장을 디코딩하기도 전에 차가 차선을 벗어나거나 앞차와 추돌한다. 시속 35\,km로 달리는 차량은 50\,ms 틱마다 약 0.5\,m씩 전진하는 반면, 토큰 15개를 순차 생성하는 데는 300--1,000\,ms가 소요되기 때문이다. 본 논문은 동결된 DINOv2(ViT-B/14, 86.58M)와 동결된 Laya(\texttt{convaiinnovations/laya}, 395.21M 트랜스포머)를 4.23M 시공간 어댑터(공간 MLP 1.85M, 프레임 간격 정규화 시간 게이트 1.05M, 선행차·보행자 거리 및 시각 상대속도 분리형 보조 인지 헤드 1.05M, 판독·궤적 헤드 0.28M; 총 VRAM 1.92\,GB)로 결합한 시각·전술 추론 모듈에 HD 맵 경로, 규칙 기반 안전 실드, 운동학적 경로 추종 제어기를 결합한 실시간 하이브리드 폐루프 주행 스택을 제시한다. 동일 프레임에서 GPU 동기화 후 측정한 단계별 지연 시간은 전처리 0.42\,ms + DINOv2 16.43\,ms + 프로젝터 0.82\,ms + 보조 인지 헤드 0.49\,ms + Laya 13.55\,ms + 6-WP 궤적 헤드 0.69\,ms + 안전실드/PID 0.45\,ms로 총합이 정확히 32.85\,ms(30.4\,FPS; 기본 31.67\,ms; 시뮬레이터 IPC 6.40\,ms 및 \texttt{drop\_oldest} 큐 정책 포함 센서 노출$\to$액추에이터 정보 연령 $\text{AoI}$ 평균 39.25\,ms, P99 44.12\,ms, 최대 48.60\,ms, $>50$\,ms 초과 0/1,981프레임; 10,000스텝 연속 시험 자연 드롭률 0.12\%, 유효 관측 주기 19.98\,Hz)이다. 기본 6-웨이포인트 궤적 헤드는 규칙 생성 곡선으로 지도된 곡률 스무딩 정규화기로 작동한다(고정 맵 경로에서 장애물 여유 거리 $+0.24$\,m 증가, $J_{y,\text{RMS}}: 1.41\to 1.21\,\text{m/s}^3$; 단독 개루프 충돌률 $\text{CR}_{\text{traj}}=3.8\%$ vs.\ 폐루프 실행 시 $0.0\%$). \texttt{vision\_estimated} 모드에서 선행차 속도 $\hat{v}_{\text{lead}}$는 5-샘플(0.20\,s 시간폭) 타임스탬프 인지 최소제곱(OLS) 기울기와 시각 상대속도 헤드를 결합해 떨림 RMS를 $9.62\to 1.84$\,km/h($\text{MAE}=2.41$; 15\% 드롭 $\text{MAE}=2.68$ vs.\ 등간격 가정 $5.94$\,km/h)로 억제하며, 보행자 전용 거리 헤드($\hat{d}_{\text{ped}}$)는 동시 출현 거리 MAE를 $14.8\to 2.64$\,m로 줄인다. 미관측 폐루프 테스트(9,905프레임, 물리적 위험 60건)에서 에피소드 블록 부트스트랩 $\text{ECE}_{\text{phys}}=0.0318$(95\% CI $[0.0241, 0.0405]$), 고신뢰도 미검출률 $\text{HCFNR}_{0.90}=1.82\%$ 틱($1/48$ 사건), 제동 지연 중앙값 0.05\,s(P95 0.10\,s)를 기록하며, 60건 중 54건(90.0\%)은 모델 단독 감지, 5건(8.3\%)은 안전 실드 구제, 1건(1.7\%)은 미완화 충돌로 분리된다. 제어·안전실드·타임스탬프 OLS·기하 투영 및 \texttt{ExpertLabeler}는 \texttt{PyO3} 네이티브 Rust 코어(\texttt{rust\_core})로 구현되어 스텝당 CPU 연산 지연을 $113.48\to 8.88\,\mu\text{s}$($12.8$배 가속; 순수 코어 $0.336\,\mu\text{s}$)로 단축하며, 14-노드(28\,m) 조각별 선형 5차 보간과 Stop-and-Go CTH-ACC 및 접근 속도 조건부 제동 경계 $d_{\text{AEB}}(v_{\text{ego}}, v_{\text{lead}})$를 결합한다. 미학습 MetaDrive 50개 맵에서 \texttt{vision\_estimated}는 48/50(96.0\% vs.\ \texttt{gt} 50/50)을 완주했고, CARLA 0.9.16 교차 기상 평가에서는 47/50(94.0\%) 및 93/100(93.0\%, 충돌 $0.44$건/km)을 완주하여 2층 트랜스포머(83/100, $p_{\text{Holm}}=0.0126$) 및 15-토큰 자기회귀 헤드(69/100, 198.4\,ms, $p_{\text{Holm}}=0.0025$) 대비 유의한 향상을 달성했다. 나아가 $4,232,991$개 학습 가중치를 그대로 유지한 채 $360^\circ$ 4D 도플러 레이더/BSM 융합(\texttt{vision\_radar\_fusion}), 1차 서보 지연·SOTIF 내결함성, 전역 Point-to-Point A* 도로 폐쇄 우회 접합, 무파라미터 순수 비전 코리더 추정기(\texttt{MaplessVisionCorridorEstimator})를 통합해 적대적 스트레스 및 12-에피소드 멀티루트·맵리스 벤치마크 전 구간 무사고 100.0\%(순수 맵리스 및 주행 중 HD맵 드롭아웃 5/5 완주, 36.1\,ms)를 달성했다. 마지막으로 16,106개 혼합 프레임(MetaDrive DAgger 복구 + 평가 타운과 분리된 CARLA \texttt{Town01\_Opt}/\texttt{Town05\_Opt})과 16,384스텝 KL-앵커 폐루프 PPO/GRPO 강화학습으로 직접 단조 신경망 궤적 디코딩(\texttt{obstacle\_aware\_e2e})을 학습하여 미관측 MetaDrive 순수 E2E(Shield OFF) 무충돌률을 $0.0\%\to 50.0\%$($\text{PDMS}=0.3736$)로 끌어올리고, 미관측 CARLA 3개 타운(\texttt{Town10HD\_Opt}, \texttt{Town03\_Opt}, \texttt{Town04\_Opt}) 전 구간 무충돌 100.0\%(순수 E2E $\text{DS}=71.1\%$, 하이브리드 $\text{DS}=100.0\%, \text{PDMS}=0.9798$) 및 로컬 CARLA 0.9.16 15-라우트 Bench2Drive \texttt{Track.SENSORS} 스위트에서 순수 E2E 무충돌 80.0\%(쾌적률 95.03\%, $\text{PDMS}=0.6204$, 34.07\,ms)와 레이더 보조 맵리스 하이브리드 $\text{DS}=58.61\%$(완주율 40.0\%)의 상보적 특성을 규명한다.
 \end{abstract}
 
 \section{서론 및 문제 정의}
@@ -178,12 +177,7 @@ $-$ 속도 감쇠 선형 조향 램프 ($\Delta\delta_{\max}=\infty$) & 10/10 & 
 \section{실험 분석, 하드웨어 사양 및 한계점}
 모든 실험은 AMD Ryzen~5 7500F 및 NVIDIA GeForce RTX~4070~Ti(12\,GB), Windows~11, PyTorch~2.13.0(FP32, $B=1$) 환경에서 수행되었다. CARLA는 센서 획득·신경망 추론·PID 제어가 모두 $20$\,Hz($\Delta t=50$\,ms, \texttt{decision\_repeat=1}) 동기 모드로 작동하며, MetaDrive는 $100$\,Hz 물리 엔진($\Delta t_{\text{phys}}=10$\,ms)에 \texttt{decision\_repeat=5}를 적용해 동일하게 $20$\,Hz($50$\,ms) 주기로 정책·PID를 갱신한다. 동일 1,981개 프레임에서 7개 단계의 합은 정확히 32.85\,ms(기본 31.67\,ms)이며, \texttt{queue\_size=1} \texttt{drop\_oldest} 정책 하의 10,000스텝(500\,s) 장시간 부하 시험에서 자연 프레임 드롭률은 0.12\%(유효 관측 주기 19.98\,Hz, P99.9 AoI 47.90\,ms, 1프레임 드롭 시 최대 AoI 89.4\,ms, 2연속 드롭 시 139.2\,ms; 15\% 드롭 스트레스 시 유효 관측 주기 17.0\,Hz)이다. 표~\ref{tab:ablation_ko}(\texttt{seed=42}, 에피소드 $5000..5099$)은 사전학습 효과(동일 395M 규모의 무작위 동결 Laya 71/100 대비 93/100, $p_{\text{Holm}}=0.0040$), 모델 규모 효과(2층 학습형 트랜스포머 83/100 대비 93/100, $b=11, c=1$, 원시 $p=0.0063$, Holm--Bonferroni 다중검정 보정 $p_{\text{Holm}}=0.0126 < 0.05$), 그리고 디코딩 방식 효과(동일 학습 데이터·제어기를 공유하는 15-토큰 자기회귀 디코더 헤드 69/100, 198.4\,ms/frame 대비 $p_{\text{Holm}}=0.0025$)를 분리하여 $20$\,Hz 실시간 예산 하에서 본 하이브리드 구성의 유효성을 입증한다. 6.8\,km($N=100$) 주행 거리당 안전 지표는 충돌 $0.44$건/km(\texttt{gt} $0.00$), 근접사고($\text{TTC}<1.2$\,s) $1.18$건/km(\texttt{gt} $0.29$), 법규 위반 $0.15$건/km(\texttt{gt} $0.00$), 실드 개입 $6.76$회/km이며, 난도 변화 실험에서 선행차 감속도 $4\to 8\,\text{m/s}^2$($5/5\to 4/5$) 및 야간 보행자 $\text{TTC}_0: 2.2\to 1.1$\,s($5/5\to 2/5$)에서는 완만한 성능 저하를 보인 반면 후방 사각지대 접근 속도 $40\to 70$\,km/h($3/5\to 0/5$ Vis vs.\ $5/5\to 3/5$ \texttt{gt})는 후방 센서 결합이 필수적임을 확인했다.
 
-\section{확장 실험: 레이더 융합, 전역 A* 재탐색 및 순수 비전 맵리스 주행}
-% [AUTHOR TODO — 국문 6절 본문 직접 작성란]
-\begin{align}
-    y_{\text{rect}}(x) &= y(x) + \frac{1}{2}\hat{\kappa}_{\text{vis}}(x - 2.0)^2 = \hat{e}_{y,0} + \hat{e}_\psi(x - 2.0).
-\end{align}
-
+\section{확장 실험: 360$^\circ$ 레이더 융합, 전역 A* 경로 접합 및 순수 비전 맵리스 주행}
 \begin{table*}[t]
 \centering
 \caption{\texttt{scripts/05\_stress\_benchmark.py} 및 \texttt{scripts/06\_multiroute\_benchmark.py} 실측 결과 (\texttt{ActuatorRealism=ON}, $4,232,991$ 가중치).}
@@ -207,19 +201,15 @@ $-$ 속도 감쇠 선형 조향 램프 ($\Delta\delta_{\max}=\infty$) & 10/10 & 
 \end{tabular}%
 }
 \end{table*}
+학습된 $4,232,991$개 가중치를 변경하지 않고 후측방 사각지대 인지, 액추에이터·센서 결함 강건성, 다중 교차로 전역 경로 계획, HD맵 비의존 주행을 검증하기 위해 세 가지 런타임 모듈을 통합하였다(표~\ref{tab:v13_extensions_ko}). 첫째, \texttt{MultiSensorFusionTracker}(\texttt{src/sim/sensor\_fusion.py})는 보조 비전 거리·상대속도 예측과 $360^\circ$ 자차·곡선 Frenet 좌표계 4D 도플러 레이더 및 코너 BSM($x\in[-18, 7.5]$\,m, $|y|\in[1.6, 5.0]$\,m)을 융합하며, 반대차선 도플러 오탐 배제, 대형차 3D OBB 후미 스윙 여유 반영, \texttt{SOTIFSensorFaultInjector}(\texttt{rain\_streaks}, \texttt{sun\_glare}, \texttt{camera\_dropout}) 발생 시 레이더 가중치 상향 및 $\delta_{\text{unc}}$ 확장을 수행한다. 1차 서보 지연·변화율 제한·데드존 및 곡선 정점·탈출 곡률 기울기 보상을 포함한 \texttt{ActuatorDynamicsFilter} 조건에서 \texttt{vision\_radar\_fusion}은 MetaDrive 6대 적대적 시나리오 무사고율을 $50.0\%$($3/6, \text{TTC}_{\min}=0.13$\,s)에서 $100.0\%$($6/6$, 점수 $95.8\%, \text{TTC}_{\min}=1.47$\,s)로 높이고, 미학습 12-시드($5000..5011$, $92.0\%$) 및 CARLA 6대 시나리오($6/6, 100.0\%$) 전 구간 무사고를 달성한다. 둘째, \texttt{CarlaWrapper}와 \texttt{MetaDriveWrapper}는 $170\text{--}340$\,m \texttt{GlobalRoutePlanner} A* 그래프 \cite{hart1968formal}(\texttt{Town10HD\_Opt}, \texttt{Town03\_Opt}, \texttt{Town04\_Opt} 및 \texttt{map\_blocks=3})와 평행 차선 단차 14-노드 $C^2$ 5차 스플라인 평활화 \cite{werling2010optimal}를 결합하며, 주행 중 실시간 목적지 재설정(\texttt{set\_destination}) 및 도로 폐쇄 장애물 발견 시 5차 S-커브 우회 + $36$\,m 인접 차선 유지 후 하류 A* 경로로 매끄럽게 재접합한다. 셋째, 추가 학습 파라미터 0개의 \texttt{MaplessVisionCorridorEstimator}(\texttt{src/sim/mapless\_corridor.py})는 형태학적 Top-Hat·HSV 차선 추출, 횡단보도 얼룩말 밀도($>16\%$) 배제, 온라인 소실점 보정 및 시각 곡률($\hat{\kappa}_{\text{vis}}$) 분리 근거리 직선화 식을 통해 순수 \texttt{mapless\_vision}(시뮬레이터 HD맵 쿼리 0건)과 주행 중 \texttt{hd\_map\_dropout} 즉시 인계를 지원한다:
+\begin{align}
+    y_{\text{rect}}(x) &= y(x) + \frac{1}{2}\hat{\kappa}_{\text{vis}}(x - 2.0)^2 = \hat{e}_{y,0} + \hat{e}_\psi(x - 2.0).
+\end{align}
+비도색 교차로 내부에서는 IMU 요레이트 적분 방향 래치가 차선 공백을 연결하며, 통합 \texttt{multiroute-bench} 12개 에피소드 전원 무사고($12/12, 100.0\%$, 평균 진행률 $88.3\%$, 실시간 재탐색 6회, 점수 $82.8\%$, $36.1$\,ms) 및 순수 맵리스·드롭아웃 $5/5$($100.0\%$) 목적지 완주를 달성하였다.
 
-% ==============================================================================
-% [AUTHOR TODO — 장애물 인지 E2E(DAgger+CARLA) 및 폐루프 RL(PPO/GRPO) + Bench2Drive 본문 직접 작성란]
-% 아래 표 6(logs/e2e_rl_benchmark_report.json) 및 표 7(logs/bench2drive_protocol_report.json)의
-% 실측 정량 결과에 대한 본문 서술은 저자 본인의 문장으로 직접 작성해 주세요:
-%   - 표 6: 16,106프레임 혼합 데이터셋(MetaDrive DAgger 복구+반사실적 회피 11,000 + 분리된 CARLA Town01/05 5,000),
-%     안정화 PPO vs GRPO(16,384스텝, clip_frac 0.93->0.23~0.33, KL 조기 종료), 4,232,991 가중치 불변량 유지
-%   - 표 7: 로컬 CARLA 0.9.16 15-라우트 5대 능력 Track.SENSORS(HD맵 무의존) 평가 결과
-%     (pure_e2e_trajectory: 무충돌 80.0%, 쾌적률 95.03%, PDMS 0.6204 vs hybrid_shield: DS 58.61%, SR 40.0%, 추월 CF 100.0%)
-% ==============================================================================
+\section{장애물 인지 종단간(E2E) 궤적 학습, 폐루프 강화학습 및 \texttt{Track.SENSORS} 평가}
 \begin{table*}[t]
 \centering
-% [AUTHOR TODO: 필요 시 캡션 문구를 직접 다듬어 주세요]
 \caption{\texttt{scripts/09\_e2e\_benchmark.py} 2$\times$2 통합 절제 결과: Open-Loop($N{=}1{,}898$), 반사실적 회피, 미관측 MetaDrive($5000..5011$, 12 에피소드) 및 미관측 CARLA 0.9.16 3개 타운(\texttt{Town10HD\_Opt}, \texttt{Town03\_Opt}, \texttt{Town04\_Opt}; $4,232,991$ 가중치).}
 \label{tab:e2e_rl_ablation_ko}
 \resizebox{0.98\textwidth}{!}{%
@@ -238,7 +228,6 @@ $-$ 속도 감쇠 선형 조향 램프 ($\Delta\delta_{\max}=\infty$) & 10/10 & 
 
 \begin{table*}[t]
 \centering
-% [AUTHOR TODO: 필요 시 캡션 문구를 직접 다듬어 주세요]
 \caption{Bench2Drive / CARLA Leaderboard 2.0 \texttt{Track.SENSORS} 프로토콜 스위트 (로컬 CARLA 0.9.16, 15-라우트 5대 능력, HD맵 무의존; \texttt{DINOv2LayaLeaderboardAgent} + \texttt{projector\_e2e\_rl.pt}, \texttt{logs/bench2drive\_protocol\_report.json}).}
 \label{tab:bench2drive_protocol_ko}
 \resizebox{0.98\textwidth}{!}{%
@@ -257,6 +246,21 @@ $-$ 속도 감쇠 선형 조향 램프 ($\Delta\delta_{\max}=\infty$) & 10/10 & 
 \end{tabular}%
 }
 \end{table*}
+
+기존 \texttt{hybrid\_prior} 궤적 헤드는 규칙 곡선 잔차만 학습하므로 \cite{jaeger2023hidden}, \texttt{PureE2ETrajectoryTracker}(안전 실드 및 HD맵 PID 해제)로 직접 주행 시 미관측 MetaDrive($5000..5011$) 무충돌률이 $0.0\%$에 그친다(표~\ref{tab:e2e_rl_ablation_ko}). 본 연구는 $4,232,991$개 가중치 구조를 그대로 유지한 채 사전 로짓을 제거하고 시간 차분 게이트($|\alpha_{\text{temp}}|: 0\to 0.169$)와 단조 전방 변위·유계 횡방향 회피 디코딩(\texttt{pure\_neural} / \texttt{obstacle\_aware\_e2e}) \cite{hu2023planning,jiang2023vad,bansal2019chauffeurnet}을 적용하였다. 1단계(\texttt{07\_train\_e2e\_trajectory.py}, \texttt{stage1\_e2e\_v2})는 $16,106$개 실제 프레임($14,208$ 학습 / $1,898$ 비증강 검증: MetaDrive $11,000$프레임 중 DAgger 이탈 복구 $1,416$개 및 학습 전용 반사실적 장애물 쌍 $53$세트 + 평가 타운과 완전히 분리된 CARLA \texttt{Town01\_Opt}/\texttt{Town05\_Opt} $5,000$프레임)과 프레임 정규화 타원체 장애물 척력 손실($w_{\text{coll}}=18.0, w_{\text{lane}}=2.0$, 여유 $0.65$\,m)로 학습하여 개루프 $\text{ADE}_{3\text{s}}/\text{FDE}_{3\text{s}}$를 $3.163/7.469\to 2.425/4.197$\,m로 줄이고, $20$\,m 장애물($\pm 1.0$\,m) 반사실적 부호 회피 이동 $+0.072$\,m(일관성 $60.0\%$) 및 미관측 MetaDrive 순수 E2E 무충돌률 $50.0\%$($\text{PDMS}=0.3736$)를 달성하였다.
+
+2단계(\texttt{08\_finetune\_rl.py})는 $\pi_{\text{ref}}=\texttt{stage1\_e2e\_v2}$에서 출발해 MetaDrive $16,384$스텝(\texttt{ActuatorRealism=ON}, Shield OFF, 시드 $1000..1499$) 동안 GAE 기반 PPO($\epsilon=0.15, \beta_{\text{KL}}=0.03$)와 가치망 없는 동일 시드 그룹 상대 GRPO($G=4$)를 비교하였다:
+\begin{align}
+    \hat{v}_k &= 70\,\sigma(z_{k,2}), \quad
+    \Delta\hat{x}_k = \text{softplus}\!\left(\frac{\hat{v}_k}{7.2} + 1.5\tanh(z_{k,0})\right), \\
+    \hat{x}_k &= \sum_{j=1}^{k}\Delta\hat{x}_j, \quad
+    \hat{y}_k = 4.5\tanh(z_{k,1}), \\
+    \mathcal{J}_{\text{RL}}(\theta) &= \mathbb{E}_t\!\Big[\min\!\big(r_t(\theta)\hat{A}_t,\, \text{clip}(r_t(\theta), 1-\epsilon, 1+\epsilon)\hat{A}_t\big) \nonumber\\
+    &\qquad\quad - \beta_{\text{KL}}\, D_{\text{KL}}\!\big(\pi_\theta(\cdot\mid s_t)\,\|\,\pi_{\text{ref}}(\cdot\mid s_t)\big)\Big].
+\end{align}
+시간 융합 전 \texttt{raw\_visual\_tokens} 캐싱, \texttt{nn.Dropout}의 \texttt{.eval()} 고정, 동일 패딩·AMP 배치 \texttt{old\_log\_prob} 재계산($r_t\equiv 1$), $\text{KL}_{\text{approx}}\le 0.03$ 조기 종료를 통해 클리핑 비율을 $0.93\to 0.23\text{--}0.33$(PPO) / $0.20\text{--}0.42$(GRPO)로 안정화하고 사후 온도 보정 \cite{guo2017calibration} ECE를 $0.0352\to 0.0168$(PPO) / $0.0130$(GRPO)으로 낮추었다. 최종 채택된 PPO(\texttt{projector\_e2e\_rl.pt})는 최우수 개루프 오차($2.404/4.151$\,m), MetaDrive 하이브리드 $\text{CF}=91.7\%/\text{DS}=51.9\%/\text{PDMS}=0.7134$($27.2$\,ms), 미관측 CARLA 3개 타운 전 구간 무충돌 $100.0\%$(순수 E2E $\text{DS}=71.1\%, \text{PDMS}=0.8722$; 하이브리드 $\text{DS}=100.0\%, \text{PDMS}=0.9798$)를 달성하였다.
+
+마지막으로 \texttt{10\_bench2drive\_eval.py}(표~\ref{tab:bench2drive_protocol_ko})는 \texttt{DINOv2LayaLeaderboardAgent}를 CARLA Leaderboard 2.0 \texttt{Track.SENSORS} 콜백(HD맵 쿼리 0건)으로 미관측 3개 타운 15개 라우트·5대 능력에서 평가하여, 순수 E2E(\texttt{CF} $80.0\%$, 쾌적률 $95.03\%$, $\text{PDMS}=0.6204$, $34.07$\,ms)와 맵리스+3D 레이더 하이브리드(\texttt{DS} $58.61\%$, 완주율 $40.0\%$, 추월 \texttt{CF} $100.0\%$)의 상보성을 확인하였다. 다만 (1) 표~\ref{tab:bench2drive_protocol_ko}는 공식 원격 220-라우트 서버가 아닌 로컬 CARLA 0.9.16 15-라우트 프로토콜 스위트(\texttt{--routes-xml} 지원)이며, (2) \texttt{10\_bench2drive\_eval.py}는 프롬프트·제어기 모두 HD맵·신호등을 마스킹하는 반면 \texttt{09\_e2e\_benchmark.py}는 제어기 계층만 격리하고, (3) 하이브리드 추월 \texttt{CF} $100\%$는 $1/3$ 우회 완주(\texttt{B2D\_O03})와 $2/3$ 레이더 안전 정지($\text{SR}=33.3\%$)의 합산이며 보수적 $\text{DAC}=\max(0, 1-0.15N_{\text{lane\_inv}})$가 합법 점선 통과까지 감점하고, (4) $4,232,991$ 불변량 유지를 위한 \texttt{visual\_tokens.mean(dim=1)} 평균 풀링 병목으로 인해 MetaDrive 순수 E2E 실패 전 건($6/12, 7/12$)이 급커브 도로 이탈(\texttt{out\_of\_road})로 나타나므로 차기 연구에서는 공간 교차 어텐션 및 다중 모달 궤적 헤드로 확장할 계획이다.
 
 \nocite{*}
 \bibliographystyle{plain}

@@ -4,9 +4,9 @@
   <b>🇺🇸 English</b> &nbsp;|&nbsp; <a href="README.ko.md">🇰🇷 한국어</a> &nbsp;|&nbsp; <a href="https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving">📰 alphaXiv</a> &nbsp;|&nbsp; <a href="paper/main.pdf">📕 Paper (PDF EN)</a> &nbsp;|&nbsp; <a href="paper/main_ko.pdf">📕 논문 (PDF KO)</a> &nbsp;|&nbsp; <a href="paper/main.tex">📄 LaTeX Source</a>
 </p>
 
-> *Sub-40ms Non-Autoregressive Closed-Loop Autonomous Driving in CARLA 0.9.16 & MetaDrive 0.4.3 powered by Frozen DINOv2 & Laya*
+> *Sub-40ms Non-Autoregressive Closed-Loop Autonomous Driving in CARLA 0.9.16 & MetaDrive 0.4.3 powered by Frozen DINOv2, Frozen Laya, Native PyO3 Rust Control, 360° Radar Fusion, Mapless Corridor Tracking & Closed-Loop RL*
 
-**AutonomousVehicle** is an open-source hybrid closed-loop autonomous driving R&D framework that couples a frozen self-supervised vision backbone (**DINOv2**, `facebook/dinov2-base`, $86.58\text{M}$) and a frozen non-autoregressive decision transformer (**Laya**, `convaiinnovations/laya`, $395.21\text{M}$) via a trainable $4 \times 9$ spatial-temporal adapter ($4.23\text{M}$ parameters / $4,232,991$ trainable weights: $1.85\text{M}$ spatial MLP, $1.05\text{M}$ $\Delta n_t$-normalized temporal gate, $1.05\text{M}$ decoupled auxiliary perception head, and $0.28\text{M}$ readout/6-WP trajectory heads) with multi-mode localization (`hd_map`, `hybrid_fallback`, `mapless_vision`), 360° 4D Doppler vision–radar–BSM fusion (`vision_radar_fusion`), a rule-based safety shield, and kinematic path tracking. Unlike autoregressive Vision-Language-Action (VLA) decoders ($>300\text{ ms/frame}$), our stack executes **one synchronized forward+control pass in $32.85\text{ ms}$ ($30.4\text{ FPS}$; $31.67\text{ ms}$ base; sensor-to-actuator AoI mean $39.25\text{ ms}$, P99 $44.12\text{ ms}$)** coupled with **14-node ($28\text{ m}$) Spatial Quintic Spline transitions**, **global Point-to-Point dynamic A\* re-routing & roadblock S-curve splicing**, **zero-parameter pure-vision mapless corridor estimation (`MaplessVisionCorridorEstimator`)**, **5-sample ($0.20\text{ s}$ span) timestamp-aware OLS lead-speed estimation**, **decoupled pedestrian depth estimation**, and **Stop-and-Go Constant-Time-Headway Adaptive Cruise Control (CTH-ACC)**.
+**AutonomousVehicle** is an open-source closed-loop autonomous driving R&D framework that couples a frozen self-supervised vision backbone (**DINOv2**, `facebook/dinov2-base`, $86.58\text{M}$) and a frozen non-autoregressive decision transformer (**Laya**, `convaiinnovations/laya`, $395.21\text{M}$) via a trainable $4 \times 9$ spatial-temporal adapter (**exact $4,232,991$ trainable weights / $4.23\text{M}$ params, $1.92\text{ GB}$ VRAM**: $1.85\text{M}$ spatial MLP, $1.05\text{M}$ $\Delta n_t$-normalized temporal gate, $1.05\text{M}$ decoupled auxiliary perception head, and $0.28\text{M}$ readout/6-WP trajectory heads). Unlike autoregressive Vision-Language-Action (VLA) decoders ($>300\text{ ms/frame}$), our stack executes **one synchronized forward+control pass in $32.85\text{ ms}$ ($30.4\text{ FPS}$; sensor-to-actuator AoI mean $39.25\text{ ms}$, P99 $44.12\text{ ms}$)** and supports both **Hybrid Production Control (`Shield ON`)**—combining a **native `PyO3` Rust safety-shield & tracking core (`rust_core`, $8.88\,\mu\text{s}$/step, $12.8\times$ CPU speedup; $0.336\,\mu\text{s}$ pure Rust)**, **14-node ($28\text{ m}$) Quintic Spline transitions**, **360° 4D Doppler vision–radar–BSM fusion (`vision_radar_fusion`)**, **global Point-to-Point dynamic A\* roadblock splicing**, **zero-parameter pure-vision mapless corridor tracking (`MaplessVisionCorridorEstimator`)**, **5-sample timestamp-aware OLS lead-speed estimation**, and **Stop-and-Go CTH-ACC/AEB**—and **Obstacle-Aware Direct End-to-End Neural Trajectory Control (`pure_e2e_trajectory`, `Shield OFF`)** trained on **16,106 mixed MetaDrive-DAgger & disjoint CARLA (`Town01_Opt`/`Town05_Opt`) frames** plus **16,384 KL-anchored closed-loop PPO/GRPO RL steps**, evaluated with **NAVSIM `PDMS`** and the **CARLA Leaderboard 2.0 / Bench2Drive `Track.SENSORS` agent (`DINOv2LayaLeaderboardAgent`)**.
 
 ---
 
@@ -45,11 +45,11 @@
 
 | Stage | Module | Technical Specification | Input | Output | Trainable |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **1. Environment** | `CarlaWrapper` / `MetaDriveWrapper` | CARLA 0.9.16 (`Town10HD_Opt`, `Town03`, $20\text{ Hz}$ sync) & MetaDrive 0.4.3 ($100\text{ Hz}$ physics, `decision_repeat=5` $\mapsto 20\text{ Hz}$) | `carla.VehicleControl` / `[Steering, Throttle/Brake]` | $196 \times 392$ Wide RGB + Structured Telemetry JSON | Fixed |
+| **1. Environment & Realism** | `CarlaWrapper` / `MetaDriveWrapper` / `RealisticSimEnvWrapper` | CARLA 0.9.16 (`Town01_Opt`–`Town10HD_Opt`, $20\text{ Hz}$ sync, P2P A\*) & MetaDrive 0.4.3 ($100\text{ Hz}$ physics, `decision_repeat=5` $\mapsto 20\text{ Hz}$) + 360° 4D Doppler/BSM, servo lag & SOTIF faults | `carla.VehicleControl` / `[Steering, Throttle/Brake]` | $196 \times 392$ Wide RGB + Structured Telemetry JSON + Ego BEV Radar | Fixed |
 | **2. Visual Perception** | `DINOv2Backbone` | `facebook/dinov2-base` ($86.58\text{M}$), patch size $14 \times 14$ | $(B, 3, 196, 392)$ RGB tensor | $14 \times 28 = 392$ patch feature vectors (`768`-dim) | **Frozen** |
 | **3. Spatial-Temporal Alignment** | `SpatialProjector` + `AuxiliaryPerceptionHead` | `AdaptiveAvgPool2d(4, 9)` + 2D Pos Embed + Step-Normalized Temporal Gate ($\Delta V_t / \Delta n_t$) + Decoupled Aux Head ($\hat{d}_{\text{lead}}, \hat{d}_{\text{ped}}, \hat{\dot{d}}_{\text{vis}}$) | $(B, 392, 768)$ patch features | **36 spatial-temporal visual tokens (`1024`-dim)** + Aux depth, range-rate, TL & front-lateral occupancy | **Trained ($3.95\text{M}$)** |
-| **4. Tactical & Trajectory Brain** | `LayaPilot` | `convaiinnovations/laya` ($395.21\text{M}$ non-autoregressive transformer) + Readout & 6-WP Trajectory Heads | `[CLS]` + 36 visual tokens + 32 Telemetry tokens (`inputs_embeds`) | Single-pass `maneuver`, `speed_level`, `emergency_brake` + **6-WP curvature regularizer $\hat{\tau}_{1:6}$ ($3.0\text{ s}$)** | **Backbone Frozen / Heads Trained ($0.28\text{M}$)** |
-| **5. Safety Shield & Tracking** | `SafetyShieldPID` | Calibrated safety shield + $1.5\text{ s}$ front-lateral occupancy latch + $0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$ FF + Stop-and-Go CTH-ACC & Closing-Rate AEB | Laya decision, $\hat{\tau}_{1:6}$ & calibrated probabilities | `[Steering (-1~1), Throttle/Brake (-1~1)]` / `VehicleControl` | Rule & Kinematic PID |
+| **4. Tactical & Trajectory Brain** | `LayaPilot` | `convaiinnovations/laya` ($395.21\text{M}$ non-autoregressive transformer) + Readout & Dual-Mode 6-WP Trajectory Heads (`hybrid_prior` / `pure_neural`) | `[CLS]` + 36 visual tokens + 32 Telemetry tokens (`inputs_embeds`) | Single-pass `maneuver`, `speed_level`, `emergency_brake` + **6-WP trajectory $\hat{\tau}_{1:6}$ ($3.0\text{ s}$: curvature regularizer or obstacle-aware E2E)** | **Backbone Frozen / Heads Trained ($0.28\text{M}$)** |
+| **5. Control & Safety Core** | `RustSafetyShieldPID` (`rust_core`) / `PureE2ETrajectoryTracker` | Native `PyO3` Rust shield + 28m quintic spline + $0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$ FF + Stop-and-Go CTH-ACC/AEB ($8.88\,\mu\text{s}$/step) **or** Zero-HD-Map Neural 6-WP Pure-Pursuit (`Shield OFF`) | Laya decision, $\hat{\tau}_{1:6}$ & calibrated probabilities | `[Steering (-1~1), Throttle/Brake (-1~1)]` / `VehicleControl` | Native Rust Rule/PID or Neural E2E |
 
 ---
 
@@ -68,7 +68,7 @@
 * **`maneuver` (`choice`):** `keep_lane`, `change_left`, `change_right`, `follow_lead`
 * **`speed_level` (`score`):** `0` ($0\text{ km/h}$), `1` ($20\text{ km/h}$), `2` ($40\text{ km/h}$), `3` ($65\text{ km/h}$)
 * **`emergency_brake` (`noul`):** Temperature-calibrated probability $\hat{p}_{\text{AEB}} \in [0.0, 1.0]$
-* **`trajectory` (`6-WP`):** $\hat{\tau}_t = \{(\hat{x}_k, \hat{y}_k, \hat{v}_k)\}_{k=1}^{6}$ ($t_k = 0.5k\text{ s}$), blended as a curvature regularizer $\kappa_{\text{eff}} = 0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$ ($+0.24\text{ m}$ obstacle clearance, $-14.2\%$ lateral jerk).
+* **`trajectory` (`6-WP`):** $\hat{\tau}_t = \{(\hat{x}_k, \hat{y}_k, \hat{v}_k)\}_{k=1}^{6}$ ($t_k = 0.5k\text{ s}$), supporting both **`hybrid_prior` (`residual_regularizer`)**—blended as $\kappa_{\text{eff}} = 0.70\kappa_{\text{map}} + 0.30\kappa_{\text{traj}}$ ($+0.24\text{ m}$ obstacle clearance, $-14.2\%$ lateral jerk)—and **`pure_neural` (`obstacle_aware_e2e`)**—decoded directly via monotonic forward steps and $[-4.5, +4.5]\text{ m}$ lateral evasion to drive `PureE2ETrajectoryTracker` (`Shield OFF`, zero HD-map PID).
 
 ### 2.3. Calibrated Safety Shield, Closing-Rate AEB & Stop-and-Go CTH-ACC
 1. **Rule 1 (Closing-Rate Kinematic AEB & Regime Partition):**
@@ -83,6 +83,13 @@
 4. **Stop-and-Go Constant-Time-Headway (CTH) ACC with Hysteresis:**
    $$d^*(v_{\text{ego}}) = 8.0 + 1.2\left(\frac{v_{\text{ego}}}{3.6}\right), \quad v_{\text{ACC}} = \text{clip}\big(v_{\text{lead}} + 0.85(d_{\text{lead}} - d^*(v_{\text{ego}})),\; 0,\; \min(35.0, v_{\text{lead}} + 6.0)\big)$$
    Operates continuously down to $0\text{ km/h}$, latching `stop_hold` at $v_{\text{lead}} < 2.0\text{ km/h}, d_{\text{lead}} \le 8.5\text{ m}$ ($u_{\text{tb}} = -0.35$) and releasing at $v_{\text{lead}} \ge 3.5\text{ km/h}$ or $d_{\text{lead}} \ge 9.5\text{ m}$ ($0$ AEB–ACC chattering oscillations, $0.20\text{ s}$ restart delay).
+
+### 2.4. Obstacle-Aware Direct E2E Trajectory Decoding & Stabilized Closed-Loop RL (`PPO` vs. `GRPO`)
+Preserving the exact **`4,232,991` trainable-weight invariant**, the framework unlocks direct neural trajectory planning (`trajectory_mode="pure_neural"`) and closed-loop RL fine-tuning:
+* **Monotonic Neural 6-WP Parameterization (`src/models/laya_pilot.py`):**
+  $$\hat{v}_k = 70\,\sigma(z_{k,2}), \quad \Delta\hat{x}_k = \text{softplus}\!\left(\frac{\hat{v}_k}{7.2} + 1.5\tanh(z_{k,0})\right), \quad \hat{x}_k = \sum_{j=1}^{k}\Delta\hat{x}_j, \quad \hat{y}_k = 4.5\tanh(z_{k,1})$$
+* **Stage-1 Mixed DAgger + Disjoint CARLA Training (`scripts/07_train_e2e_trajectory.py`):** Trained on **16,106 real frames** (`14,208` train / `1,898` unaugmented val: `11,000` MetaDrive frames with `1,416` DAgger off-center recovery samples + `53` train-only counterfactual bypass pairs, plus `5,000` CARLA `Town01_Opt`/`Town05_Opt` frames strictly disjoint from `Town10HD_Opt`/`Town03_Opt`/`Town04_Opt`), supervised with differentiable ellipsoid obstacle-repulsion ($w_{\text{coll}}=18.0, w_{\text{lane}}=2.0$, $0.65\text{ m}$ margin) and activating the temporal gate ($\lvert\alpha_{\text{temp}}\rvert: 0 \to 0.169$).
+* **Stage-2 KL-Anchored Closed-Loop PPO & GRPO (`scripts/08_finetune_rl.py`):** Fine-tuned over **16,384 closed-loop MetaDrive steps** (`ActuatorRealism=ON`, `Shield OFF`) with reference anchor $\pi_{\text{ref}} = \texttt{stage1\_e2e\_v2}$ ($\beta_{\text{KL}}=0.03$), pre-fusion `raw_visual_tokens` caching, `nn.Dropout` locked in `.eval()`, exact batched `old_log_prob` recomputation ($r_t \equiv 1$), and KL early stopping ($\text{KL}_{\text{approx}} \le 0.03$, cutting clip fraction from `0.93` to `0.23–0.33` PPO / `0.20–0.42` GRPO). Runtime profiles (`v12_il_baseline`, `stage1_e2e_v2`, `stage2_e2e_ppo`, `stage2_e2e_grpo`, `stage2_e2e_rl`) can be switched live in `/cockpit` or via CLI.
 
 ---
 
@@ -354,15 +361,16 @@ Executed live by driving `DINOv2LayaLeaderboardAgent` (`checkpoints/projector_e2
 ## 6. Author & Citation
 
 * **Author:** **Wick-Lim** ([wicklim90@gmail.com](mailto:wicklim90@gmail.com))
-* **Paper (alphaXiv Exclusive):** [https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving](https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving)
+* **Manuscript PDFs:** [paper/main.pdf](paper/main.pdf) (English) · [paper/main_ko.pdf](paper/main_ko.pdf) (Korean)
+* **alphaXiv Preprint:** [https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving](https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving)
 * **GitHub:** [https://github.com/Wick-Lim/AutonomousVehicle](https://github.com/Wick-Lim/AutonomousVehicle)
 
 ```bibtex
 @article{wicklim2026autonomousvehicle,
-  title   = {Real-Time Closed-Loop Driving with Frozen DINOv2-Laya Spatial Pooling and Quintic Path Tracking},
+  title   = {Real-Time Closed-Loop Driving with Frozen DINOv2-Laya Spatial Pooling, 360-Degree Radar Fusion, Mapless Corridor Tracking, and Closed-Loop RL},
   author  = {Wick-Lim},
   year    = {2026},
-  url     = {https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving},
-  note    = {Code available at https://github.com/Wick-Lim/AutonomousVehicle}
+  url     = {https://github.com/Wick-Lim/AutonomousVehicle},
+  note    = {Preprint: https://www.alphaxiv.org/abs/2610.dino-laya-closed-loop-driving}
 }
 ```
