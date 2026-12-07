@@ -208,6 +208,56 @@ $-$ 속도 감쇠 선형 조향 램프 ($\Delta\delta_{\max}=\infty$) & 10/10 & 
 }
 \end{table*}
 
+% ==============================================================================
+% [AUTHOR TODO — 장애물 인지 E2E(DAgger+CARLA) 및 폐루프 RL(PPO/GRPO) + Bench2Drive 본문 직접 작성란]
+% 아래 표 6(logs/e2e_rl_benchmark_report.json) 및 표 7(logs/bench2drive_protocol_report.json)의
+% 실측 정량 결과에 대한 본문 서술은 저자 본인의 문장으로 직접 작성해 주세요:
+%   - 표 6: 16,106프레임 혼합 데이터셋(MetaDrive DAgger 복구+반사실적 회피 11,000 + 분리된 CARLA Town01/05 5,000),
+%     안정화 PPO vs GRPO(16,384스텝, clip_frac 0.93->0.23~0.33, KL 조기 종료), 4,232,991 가중치 불변량 유지
+%   - 표 7: 로컬 CARLA 0.9.16 15-라우트 5대 능력 Track.SENSORS(HD맵 무의존) 평가 결과
+%     (pure_e2e_trajectory: 무충돌 80.0%, 쾌적률 95.03%, PDMS 0.6204 vs hybrid_shield: DS 58.61%, SR 40.0%, 추월 CF 100.0%)
+% ==============================================================================
+\begin{table*}[t]
+\centering
+% [AUTHOR TODO: 필요 시 캡션 문구를 직접 다듬어 주세요]
+\caption{\texttt{scripts/09\_e2e\_benchmark.py} 2$\times$2 통합 절제 결과: Open-Loop($N{=}1{,}898$), 반사실적 회피, 미관측 MetaDrive($5000..5011$, 12 에피소드) 및 미관측 CARLA 0.9.16 3개 타운(\texttt{Town10HD\_Opt}, \texttt{Town03\_Opt}, \texttt{Town04\_Opt}; $4,232,991$ 가중치).}
+\label{tab:e2e_rl_ablation_ko}
+\resizebox{0.98\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+모델 프로파일 ($4,232,991$ 가중치) & Open-Loop $\text{ADE}_{3\text{s}} / \text{FDE}_{3\text{s}}$ & $\text{ECE}$ / $|\text{gate}|$ & 반사실적 $\Delta y_{\text{signed}}$ (일관성) & MetaDrive 순수 E2E (\texttt{CF/DS/PDMS}) & MetaDrive 하이브리드 (\texttt{CF/DS/PDMS}) & CARLA 3-타운 순수 E2E (\texttt{CF/DS/PDMS}) & CARLA 3-타운 하이브리드 (\texttt{CF/DS/PDMS}) \\
+\midrule
+\texttt{v12\_il\_baseline} (\texttt{hybrid\_prior}) & $3.163 / 7.469$\,m & $0.0820 / 0.000$ & $0.000$\,m ($0.0\%$) & $0.0\% / 2.6\% / 0.0000$ & $75.0\% / 49.6\% / 0.5810$ & --- & $100.0\% / 95.9\% / 0.9665$ \\
+\texttt{stage1\_e2e\_v2} (DAgger + CARLA) & $2.425 / 4.197$\,m & $0.0352 / 0.169$ & $\mathbf{+0.072}$\,m ($\mathbf{60.0\%}$) & $\mathbf{50.0\%} / 27.4\% / \mathbf{0.3736}$ & $\mathbf{91.7\%} / 51.3\% / 0.7109$ & $100.0\% / 68.3\% / 0.8601$ & --- \\
+\texttt{stage2\_e2e\_ppo} (\texttt{stage2\_e2e\_rl}) & $\mathbf{2.404 / 4.151}$\,m & $0.0168 / 0.169$ & $+0.067$\,m ($45.0\%$) & $41.7\% / \mathbf{28.2\%} / 0.3181$ & $\mathbf{91.7\% / 51.9\% / 0.7134}$ & $\mathbf{100.0\% / 71.1\% / 0.8722}$ & $\mathbf{100.0\% / 100.0\% / 0.9798}$ \\
+\texttt{stage2\_e2e\_grpo} (GRPO $G{=}4$) & $2.451 / 4.227$\,m & $\mathbf{0.0130} / 0.169$ & $+0.071$\,m ($50.0\%$) & $41.7\% / 27.8\% / 0.3148$ & $\mathbf{91.7\%} / 49.1\% / 0.7028$ & --- & --- \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+% [AUTHOR TODO: 필요 시 캡션 문구를 직접 다듬어 주세요]
+\caption{Bench2Drive / CARLA Leaderboard 2.0 \texttt{Track.SENSORS} 프로토콜 스위트 (로컬 CARLA 0.9.16, 15-라우트 5대 능력, HD맵 무의존; \texttt{DINOv2LayaLeaderboardAgent} + \texttt{projector\_e2e\_rl.pt}, \texttt{logs/bench2drive\_protocol\_report.json}).}
+\label{tab:bench2drive_protocol_ko}
+\resizebox{0.98\textwidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+에이전트 제어 모드 (\texttt{Track.SENSORS}) & 평가 범위 / 세부 능력 (라우트 수) & 주행 점수 (\texttt{DS}) & 완주율 (\texttt{SR}) & 무충돌률 (\texttt{CF}) & 효율성 & 쾌적률 & 평균 \texttt{PDMS} & 지연 시간 \\
+\midrule
+\texttt{pure\_e2e\_trajectory} (실드 OFF) & 합류 (3) / 추월 (3) & $66.26\% / 37.06\%$ & $0.0\% / 0.0\%$ & $\mathbf{100.0\%} / 33.3\%$ & --- & --- & $0.7209 / 0.2797$ & --- \\
+\texttt{pure\_e2e\_trajectory} (실드 OFF) & 긴급제동 (3) / 양보 (3) / 교통표지 (3) & $49.37\% / 62.49\% / 56.95\%$ & $0.0\% / 0.0\% / 0.0\%$ & $66.7\% / \mathbf{100.0\%} / \mathbf{100.0\%}$ & --- & --- & $0.4826 / 0.8363 / 0.7823$ & --- \\
+\textbf{\texttt{pure\_e2e\_trajectory} (전체)} & \textbf{5대 능력 전체 (15 라우트)} & $54.43\%$ & $0.0\%$ & $\mathbf{80.0\%}$ (\textbf{12/15}) & $48.72\%$ & $\mathbf{95.03\%}$ & $\mathbf{0.6204}$ & $\mathbf{34.07}$\,ms \\
+\midrule
+\texttt{hybrid\_shield} (맵리스 + 3D 레이더) & 합류 (3) / 추월 (3) & $\mathbf{75.61\%} / \mathbf{48.30\%}$ & $66.7\% / 33.3\%$ & $66.7\% / \mathbf{100.0\%}$ & --- & --- & $0.6454 / \mathbf{0.6410}$ & --- \\
+\texttt{hybrid\_shield} (맵리스 + 3D 레이더) & 긴급제동 (3) / 양보 (3) / 교통표지 (3) & $\mathbf{67.72\%} / 57.57\% / 43.86\%$ & $66.7\% / 33.3\% / 0.0\%$ & $66.7\% / 66.7\% / 33.3\%$ & --- & --- & $0.3998 / 0.0000 / 0.1226$ & --- \\
+\textbf{\texttt{hybrid\_shield} (전체)} & \textbf{5대 능력 전체 (15 라우트)} & $\mathbf{58.61\%}$ & $\mathbf{40.0\%}$ (\textbf{6/15}) & $66.7\%$ ($10/15$) & $\mathbf{64.27\%}$ & $77.18\%$ & $0.3618$ & $35.29$\,ms \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
 \nocite{*}
 \bibliographystyle{plain}
 \bibliography{references}

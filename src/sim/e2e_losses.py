@@ -20,8 +20,8 @@ from src.sim.e2e_dataset import EGO_HALF_LENGTH_M, EGO_HALF_WIDTH_M
 
 DEFAULT_E2E_LOSS_WEIGHTS: Dict[str, float] = {
     "traj": 1.5,
-    "coll": 3.0,
-    "lane": 1.2,
+    "coll": 18.0,
+    "lane": 2.0,
     "jerk": 0.15,
     "maneuver": 1.0,
     "speed_level": 1.0,
@@ -35,8 +35,8 @@ def compute_collision_repulsion_loss(
     obstacles: torch.Tensor,
     obstacle_mask: torch.Tensor,
     step_sec: float = 0.5,
-    long_margin_m: float = 1.40,
-    lat_margin_m: float = 0.55,
+    long_margin_m: float = 1.45,
+    lat_margin_m: float = 0.65,
     ped_radius_mult: float = 1.50,
 ) -> torch.Tensor:
     """Differentiable spatiotemporal elliptical obstacle repulsion loss over the 6 future waypoints.
@@ -84,9 +84,11 @@ def compute_collision_repulsion_loss(
 
     penetration = F.relu(1.0 - d_norm)
     valid = obstacle_mask.unsqueeze(1).to(dtype=dtype)  # (B, 1, M)
-    # Sum over obstacles, average over horizon and batch
+    # Normalize over frames that actually contain >=1 obstacle so empty roads do not dilute repulsion gradients
     per_sample = (penetration.pow(2) * valid).sum(dim=-1).mean(dim=-1)  # (B,)
-    return per_sample.mean()
+    has_obs = (obstacle_mask.sum(dim=-1) > 0.5).to(dtype=dtype)
+    valid_frames = has_obs.sum().clamp_min(1.0)
+    return (per_sample * has_obs).sum() / valid_frames
 
 
 def compute_lane_boundary_loss(

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 import cv2
 import numpy as np
 
+from src.benchmarks.pdms_evaluator import compute_pdms_from_episode_summary
 from src.env import create_driving_env
 from src.env.carla_wrapper import AVAILABLE_CARLA_TOWNS
 from src.runtime.engine import DrivingRuntimeEngine
@@ -43,6 +44,8 @@ class SimulationStudioManager:
         self.simulator: str = sim_init if sim_init in ("metadrive", "carla") else "metadrive"
         self.scenario: str = "nominal_urban_cruise"
         self.perception_mode: PerceptionModeLiteral = "vision_radar_fusion"
+        self.control_mode: str = str(self.engine.app_config.control.control_mode)
+        self.model_profile: str = str(getattr(self.engine, "active_model_profile", "v12_il_baseline"))
         self.shield_enabled: bool = True
         self.actuator_realism: bool = True
         self.weather: str = "clear"
@@ -217,6 +220,11 @@ class SimulationStudioManager:
                 "available_localization_modes": list(LOCALIZATION_MODES),
                 "endless_tour": bool(self.endless_tour),
                 "perception_mode": self.perception_mode,
+                "control_mode": self.control_mode,
+                "model_profile": self.model_profile,
+                "decision_mode": self.engine.system.laya.decision_mode,
+                "trajectory_mode": self.engine.system.laya.trajectory_mode,
+                "available_model_profiles": self.engine.get_available_model_profiles(),
                 "shield_enabled": bool(self.shield_enabled),
                 "actuator_realism": bool(self.actuator_realism),
                 "weather": self.weather,
@@ -256,6 +264,7 @@ class SimulationStudioManager:
                 shield_enabled=self.shield_enabled,
                 dt=sim_dt,
                 strict_input=True,
+                control_mode=self.control_mode,  # type: ignore[arg-type]
             )
 
             steer = float(resp.control.steering)
@@ -286,6 +295,11 @@ class SimulationStudioManager:
                 route_completion=float(next_info.get("route_completion", 0.0)),
                 arrived=bool(next_info.get("arrive_dest", False)),
                 crashed=bool(next_info.get("crash", False)),
+            )
+            live_pdms = compute_pdms_from_episode_summary(
+                summary=ep_summary,
+                crashed=bool(next_info.get("crash", False)),
+                out_of_road=bool(next_info.get("out_of_road", False)),
             )
 
             self._last_rgb = next_rgb
@@ -319,6 +333,11 @@ class SimulationStudioManager:
                 "endless_tour": bool(self.endless_tour),
                 "tour_legs_completed": int(self._last_info.get("tour_legs_completed", 0)),
                 "perception_mode": self.perception_mode,
+                "control_mode": self.control_mode,
+                "model_profile": self.model_profile,
+                "decision_mode": self.engine.system.laya.decision_mode,
+                "trajectory_mode": self.engine.system.laya.trajectory_mode,
+                "available_model_profiles": self.engine.get_available_model_profiles(),
                 "shield_enabled": bool(self.shield_enabled),
                 "actuator_realism": bool(self.actuator_realism),
                 "manual_override": dict(self.manual_override),
@@ -339,6 +358,7 @@ class SimulationStudioManager:
                 "control": resp.control.model_dump(mode="python"),
                 "safety_comfort": instant_sc,
                 "episode_summary": ep_summary,
+                "pdms": live_pdms,
             }
             self._last_packet = packet
             return packet
@@ -436,6 +456,20 @@ class SimulationStudioManager:
                     self.perception_mode = pm  # type: ignore[assignment]
             elif action == "set_shield":
                 self.shield_enabled = bool(cmd.get("enabled", self.shield_enabled))
+            elif action == "set_control_mode":
+                cm = str(cmd.get("control_mode", self.control_mode)).strip().lower()
+                if cm in ("hybrid_shield", "pure_e2e_trajectory"):
+                    self.control_mode = cm
+                    self.shield_enabled = cm != "pure_e2e_trajectory"
+                    self.engine.reset_session(self._session_id)
+            elif action == "set_model_profile":
+                mp = str(cmd.get("model_profile", self.model_profile)).strip()
+                try:
+                    sw = self.engine.switch_model_profile(mp)
+                    self.model_profile = str(sw["active_model_profile"])
+                    nav_update = sw
+                except Exception as exc:
+                    nav_update = {"error": str(exc)}
             elif action == "set_actuator_realism":
                 self.actuator_realism = bool(cmd.get("enabled", self.actuator_realism))
                 if self._env is not None:

@@ -25,6 +25,7 @@ import numpy as np
 import yaml
 
 from src.runtime.engine import DrivingRuntimeEngine
+from src.sim.mapless_corridor import MaplessVisionCorridorEstimator
 
 try:
     from leaderboard.autoagents.autonomous_agent import (  # type: ignore
@@ -152,6 +153,10 @@ class DINOv2LayaLeaderboardAgent(_BaseAutonomousAgent):
         self.shield_enabled: bool = False
         self._last_timestamp: Optional[float] = None
         self._last_response: Any = None
+        self._mapless_estimator = MaplessVisionCorridorEstimator(
+            lane_width_m=3.5,
+            camera_fov_deg=100.0,
+        )
         self._global_plan_gps: List[Tuple[Dict[str, float], Any]] = []
         self._global_plan_world: List[Tuple[Any, Any]] = []
 
@@ -257,6 +262,9 @@ class DINOv2LayaLeaderboardAgent(_BaseAutonomousAgent):
         super().set_global_plan(global_plan_gps, global_plan_world_coord)
         self._global_plan_gps = list(global_plan_gps or [])
         self._global_plan_world = list(global_plan_world_coord or [])
+        self._mapless_estimator.reset()
+        self._last_response = None
+        self._last_timestamp = None
 
     def _resolve_nav_command(self, gps_data: Any) -> str:
         """Match current GNSS `(lat, lon)` against global plan to select active nav_command."""
@@ -367,19 +375,40 @@ class DINOv2LayaLeaderboardAgent(_BaseAutonomousAgent):
 
         gps_raw = input_data.get("gps")
         gps_val = gps_raw[1] if isinstance(gps_raw, (tuple, list)) and len(gps_raw) >= 2 else gps_raw
-        nav_cmd = self._resolve_nav_command(gps_val)
+        nav_cmd = str(input_data.get("nav_command_hint") or self._resolve_nav_command(gps_val))
         radar_targets = self._extract_radar_targets(input_data)
 
         telemetry: Dict[str, Any] = {
             "speed_kmh": round(speed_kmh, 2),
             "lane_offset_m": 0.0,
             "heading_error": 0.0,
+            "road_curvature": 0.0,
             "left_lane_available": True,
             "right_lane_available": True,
             "nav_command": nav_cmd,
             "radar_targets": radar_targets,
             "imu_telemetry": imu_tel,
         }
+
+        # For Track.SENSORS compliance (zero HD-map): in hybrid_shield mode estimate lane geometry
+        # purely from RGB + IMU + radar via zero-parameter MaplessVisionCorridorEstimator.
+        if self.control_mode != "pure_e2e_trajectory":
+            prev_traj = (
+                list(self._last_response.decision.predicted_trajectory)
+                if self._last_response is not None
+                else None
+            )
+            tel_vis, _ = self._mapless_estimator.resolve_telemetry(
+                localization_mode="mapless_vision",
+                hd_telemetry=telemetry,
+                rgb=rgb,
+                imu_telemetry=imu_tel,
+                radar_targets=radar_targets,
+                predicted_trajectory=prev_traj,
+                hd_map_dropped=True,
+                dt=dt,
+            )
+            telemetry.update(tel_vis)
 
         resp = self.engine.step(
             session_id=self.session_id,
@@ -392,13 +421,27 @@ class DINOv2LayaLeaderboardAgent(_BaseAutonomousAgent):
             control_mode=self.control_mode,  # type: ignore[arg-type]
         )
         self._last_response = resp
-        return _make_carla_vehicle_control(resp.control.carla_control.model_dump())
+        # Convert canonical engine output (+steering=LEFT, throttle_brake in [-1, 1])
+        # to native CARLA VehicleControl (+steer=RIGHT) identically across all control modes.
+        steer_carla = float(np.clip(-float(resp.control.steering), -1.0, 1.0))
+        tb = float(np.clip(float(resp.control.throttle_brake), -1.0, 1.0))
+        return _make_carla_vehicle_control(
+            {
+                "steer": round(steer_carla, 4),
+                "throttle": round(tb if tb >= 0.0 else 0.0, 4),
+                "brake": round(-tb if tb < 0.0 else 0.0, 4),
+                "hand_brake": False,
+                "reverse": False,
+            }
+        )
 
     def destroy(self) -> None:
         """Clean up active inference session state."""
         if self.engine is not None:
             self.engine.delete_session(self.session_id)
+        self._mapless_estimator.reset()
         self._last_timestamp = None
+        self._last_response = None
 
 
 __all__ = [

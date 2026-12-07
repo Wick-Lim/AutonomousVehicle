@@ -39,6 +39,7 @@ _PIPELINE_SCRIPTS = {
     "train-e2e": PROJECT_ROOT / "scripts" / "07_train_e2e_trajectory.py",
     "finetune-rl": PROJECT_ROOT / "scripts" / "08_finetune_rl.py",
     "e2e-bench": PROJECT_ROOT / "scripts" / "09_e2e_benchmark.py",
+    "bench2drive-eval": PROJECT_ROOT / "scripts" / "10_bench2drive_eval.py",
 }
 
 
@@ -305,6 +306,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "train-e2e",
         "finetune-rl",
         "e2e-bench",
+        "bench2drive-eval",
     ):
         sub.add_parser(pipe_name, help=f"Run pipeline stage `{pipe_name}` (forwards remaining CLI flags).")
 

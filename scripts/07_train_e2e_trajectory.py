@@ -20,7 +20,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -30,11 +30,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.benchmarks.pdms_evaluator import _render_counterfactual_vehicle
 from src.config import load_validated_config
 from src.control.shield_pid import SafetyShieldPID
 from src.env.expert_labeler import ExpertLabeler
 from src.env.metadrive_wrapper import MetaDriveWrapper
 from src.models.laya_pilot import AutonomousDrivingSystem
+from src.sim.carla_launcher import get_carla_server_manager
 from src.sim.e2e_dataset import (
     build_e2e_dataloaders,
     compute_drivable_lane_bounds,
@@ -65,6 +67,78 @@ def _resolve_device(cfg_device: str) -> torch.device:
     return torch.device(cfg_device)
 
 
+def filter_dagger_recovery_indices(
+    step_perturbed_flags: Sequence[bool],
+    valid_counts: Sequence[int],
+    min_valid_steps: int = 3,
+) -> List[int]:
+    """Return usable frame indices strictly excluding DAgger perturbation-injection ticks.
+
+    During DAgger off-center perturbation bursts, steering noise pushes the vehicle off-center;
+    we NEVER imitate those perturbed ticks, keeping only clean nominal ticks and post-perturbation
+    expert recovery ticks where the vehicle smoothly returns to lane center.
+    """
+    n = min(len(step_perturbed_flags), len(valid_counts))
+    return [
+        i
+        for i in range(n)
+        if (not bool(step_perturbed_flags[i])) and int(valid_counts[i]) >= int(min_valid_steps)
+    ]
+
+
+def _build_counterfactual_bypass_pair(
+    rgb: np.ndarray,
+    base_traj: List[List[float]],
+    tel: Dict[str, Any],
+    labels: Dict[str, Any],
+    drivable_bounds: List[float],
+    dist_m: float = 20.0,
+    bypass_amp_m: float = 1.45,
+) -> List[Dict[str, Any]]:
+    """Create paired left/right obstacle bypass samples (+y LEFT obstacle -> -y RIGHT trajectory)."""
+    ego_v_mps = max(0.0, float(tel.get("speed_kmh", 30.0)) / 3.6)
+    taus = np.linspace(1.0 / 6.0, 1.0, 6)
+    quintic = 10.0 * (taus**3) - 15.0 * (taus**4) + 6.0 * (taus**5)
+    pair: List[Dict[str, Any]] = []
+
+    for obs_y_left, side_tag in ((+1.0, "obsL"), (-1.0, "obsR")):
+        aug_rgb = _render_counterfactual_vehicle(
+            rgb, dist_m=dist_m, lateral_left_m=obs_y_left
+        )
+        # Shift away from obstacle: +1.0m (LEFT) -> shift RIGHT (-bypass); -1.0m (RIGHT) -> shift LEFT (+bypass)
+        avoid_sign = -1.0 if obs_y_left > 0.0 else +1.0
+        aug_traj: List[List[float]] = []
+        for k, wp in enumerate(base_traj):
+            ny = float(np.clip(float(wp[1]) + avoid_sign * bypass_amp_m * float(quintic[k]), -4.4, 4.4))
+            aug_traj.append([round(float(wp[0]), 3), round(ny, 3), round(float(wp[2]), 2)])
+
+        aug_tel = dict(tel)
+        aug_tel["lane_offset_m"] = 0.0
+        aug_obs = [
+            {
+                "x": round(float(dist_m), 3),
+                "y": round(float(obs_y_left), 3),
+                "vx": round(float(0.35 * ego_v_mps), 3),
+                "vy": 0.0,
+                "half_l": 2.35,
+                "half_w": 0.95,
+                "is_ped": 0.0,
+            }
+        ]
+        pair.append(
+            {
+                "side_tag": side_tag,
+                "rgb": aug_rgb,
+                "telemetry": aug_tel,
+                "labels": dict(labels),
+                "future_trajectory_6wp": aug_traj,
+                "obstacles": aug_obs,
+                "drivable_bounds": list(drivable_bounds),
+            }
+        )
+    return pair
+
+
 def collect_e2e_sequence_dataset(
     cfg: Dict[str, Any],
     data_dir: Path,
@@ -74,14 +148,39 @@ def collect_e2e_sequence_dataset(
     use_mock: bool = False,
     max_steps_per_ep: int = 360,
     simulator: str = "metadrive",
+    dagger_ratio: float = 0.0,
+    carla_towns: Sequence[str] = ("Town01_Opt", "Town05_Opt"),
+    auto_launch_carla: bool = False,
+    cf_aug_max_pairs: int = 0,
+    append: bool = False,
 ) -> int:
-    """Collect crash-free contiguous episodes with retrospective 6-WP ground-truth trajectories."""
+    """Collect crash-free contiguous episodes with retrospective 6-WP ground-truth trajectories.
+
+    Supports:
+      - DAgger off-center perturbation-recovery episodes (`dagger_ratio > 0`): injects brief
+        bounded lateral steering impulses and records ONLY clean & post-perturbation recovery
+        segments (`filter_dagger_recovery_indices`).
+      - Disjoint CARLA training towns (`Town01_Opt`, `Town05_Opt`) with live roadblock bypasses.
+      - Optional training-only paired left/right counterfactual obstacle bypass augmentation.
+    """
     data_dir.mkdir(parents=True, exist_ok=True)
     img_dir = data_dir / "images"
+    if not append and img_dir.exists():
+        # Clean stale frames when starting fresh collection to conserve disk space
+        for old_f in img_dir.glob("*.jpg"):
+            try:
+                old_f.unlink()
+            except OSError:
+                pass
+        stale_cache = data_dir / "dino_patch_cache.fp16.npy"
+        if stale_cache.is_file():
+            try:
+                stale_cache.unlink()
+            except OSError:
+                pass
     img_dir.mkdir(parents=True, exist_ok=True)
     meta_path = data_dir / "metadata.jsonl"
 
-    # Build real MetaDrive (or mock) base environment strictly on training seeds [1000..1199]
     collect_cfg = json.loads(json.dumps(cfg))
     collect_cfg.setdefault("env", {})["start_seed"] = int(start_seed)
     collect_cfg["env"]["max_episode_steps"] = int(max_steps_per_ep)
@@ -89,10 +188,26 @@ def collect_e2e_sequence_dataset(
         collect_cfg["env"].get("traffic_density", 0.12)
     )
 
+    carla_mgr = get_carla_server_manager()
+    launched_carla = False
+    town_list = list(carla_towns) if carla_towns else ["Town01_Opt"]
+
     if simulator == "carla" and not use_mock:
         from src.env.carla_wrapper import CarlaWrapper
 
-        collect_cfg["env"].setdefault("carla", {})["town"] = "Town01_Opt"
+        collect_cfg["env"].setdefault("carla", {})
+        collect_cfg["env"]["carla"]["town"] = town_list[0]
+        collect_cfg["env"]["carla"]["auto_launch_server"] = bool(auto_launch_carla)
+        collect_cfg["env"]["carla"]["offscreen"] = True
+        if auto_launch_carla:
+            carla_mgr.ensure_running(
+                host=str(collect_cfg["env"]["carla"].get("host", "127.0.0.1")),
+                port=int(collect_cfg["env"]["carla"].get("port", 2000)),
+                offscreen=True,
+                quality_level="Low",
+                timeout_s=75.0,
+            )
+            launched_carla = True
         base_env: Any = CarlaWrapper(
             config=collect_cfg,
             use_mock=False,
@@ -117,17 +232,41 @@ def collect_e2e_sequence_dataset(
     )
     expert_ctrl = SafetyShieldPID(config=collect_cfg, use_mock=use_mock)
     labeler = ExpertLabeler()
+    col_rng = np.random.default_rng(int(start_seed) + (99 if simulator == "carla" else 17))
 
     total_saved = 0
+    recovery_saved = 0
+    cf_pairs_saved = 0
     ep_idx = 0
     kept_episodes = 0
     dropped_episodes = 0
     t_start = time.perf_counter()
+    active_town = town_list[0]
 
+    file_mode = "a" if append else "w"
     try:
-        with open(meta_path, "w", encoding="utf-8") as meta_f:
-            while total_saved < num_frames and ep_idx < max(20, num_frames // 10):
-                sc_name = TRAIN_SCENARIO_SCHEDULE[ep_idx % len(TRAIN_SCENARIO_SCHEDULE)]
+        with open(meta_path, file_mode, encoding="utf-8") as meta_f:
+            while total_saved < num_frames and ep_idx < max(20, num_frames // 8):
+                if simulator == "carla" and not use_mock and len(town_list) > 1:
+                    # Switch disjoint CARLA town every 4 episodes to avoid excessive map reloads
+                    desired_town = town_list[(ep_idx // 4) % len(town_list)]
+                    if desired_town != active_town:
+                        env.set_town(desired_town)
+                        active_town = desired_town
+
+                is_dagger_ep = bool(
+                    dagger_ratio > 0.0 and (float(col_rng.random()) < float(dagger_ratio))
+                )
+                if simulator == "carla":
+                    sc_name = ("nominal_urban_cruise", "sudden_lead_ebrake", "aggressive_cut_in")[
+                        ep_idx % 3
+                    ]
+                else:
+                    sc_name = (
+                        "nominal_urban_cruise"
+                        if is_dagger_ep and (ep_idx % 2 == 0)
+                        else TRAIN_SCENARIO_SCHEDULE[ep_idx % len(TRAIN_SCENARIO_SCHEDULE)]
+                    )
                 if sc_name not in SCENARIO_CATALOG:
                     sc_name = "nominal_urban_cruise"
                 ep_seed = int(start_seed) + (ep_idx % max(1, int(num_scenarios)))
@@ -140,13 +279,16 @@ def collect_e2e_sequence_dataset(
                 ep_frames: List[Dict[str, Any]] = []
                 poses: List[Tuple[float, float, float]] = []
                 speeds: List[float] = []
+                perturbed_flags: List[bool] = []
 
-                # Synthetic fallback integrator for mock mode where nav_state may be absent
                 sim_x, sim_y, sim_yaw = 0.0, float(tel.get("lane_offset_m", 0.0)), 0.0
                 crashed = False
+                perturb_rem = 0
+                perturb_steer = 0.0
+                recovery_rem = 0
+                roadblock_spawned = False
 
                 for step_i in range(max_steps_per_ep):
-                    # Extract exact world pose (X, Y, yaw)
                     nav_state = info.get("nav_state") if isinstance(info, dict) else None
                     if (
                         isinstance(nav_state, dict)
@@ -160,6 +302,20 @@ def collect_e2e_sequence_dataset(
                         )
                     else:
                         ex, ey, eyaw = sim_x, sim_y, sim_yaw
+
+                    # Occasional physical roadblock bypass in CARLA disjoint training towns
+                    if (
+                        simulator == "carla"
+                        and not use_mock
+                        and not roadblock_spawned
+                        and step_i == 45
+                        and (ep_idx % 3 == 1)
+                    ):
+                        try:
+                            env.spawn_roadblock(distance_ahead_m=24.0)
+                            roadblock_spawned = True
+                        except Exception:
+                            pass
 
                     ego_v_kmh = float(tel.get("speed_kmh", 0.0))
                     exp_act = (
@@ -177,8 +333,29 @@ def collect_e2e_sequence_dataset(
                         tel, lane_width=float(collect_cfg["env"].get("lane_width", 3.5))
                     )
 
+                    # Schedule bounded DAgger lateral perturbation bursts on safe stretches
+                    if (
+                        is_dagger_ep
+                        and perturb_rem == 0
+                        and recovery_rem == 0
+                        and step_i >= 22
+                        and (step_i % 48 == 22)
+                        and ego_v_kmh >= 14.0
+                        and float(tel.get("lead_distance_m", 60.0)) > 22.0
+                        and abs(float(tel.get("lane_offset_m", 0.0))) < 0.45
+                    ):
+                        perturb_rem = int(col_rng.integers(3, 5))
+                        p_sign = 1.0 if float(col_rng.random()) < 0.5 else -1.0
+                        perturb_steer = float(p_sign * col_rng.uniform(0.24, 0.38))
+
+                    step_is_perturbed = perturb_rem > 0
+                    step_is_recovery = (not step_is_perturbed) and (
+                        recovery_rem > 0 or abs(float(tel.get("lane_offset_m", 0.0))) >= 0.35
+                    )
+
                     poses.append((ex, ey, eyaw))
                     speeds.append(ego_v_kmh)
+                    perturbed_flags.append(step_is_perturbed)
                     ep_frames.append(
                         {
                             "rgb": rgb.copy(),
@@ -187,10 +364,10 @@ def collect_e2e_sequence_dataset(
                             "labels": dict(labels),
                             "obstacles": obstacles,
                             "drivable_bounds": [bounds[0], bounds[1]],
+                            "is_recovery": step_is_recovery,
                         }
                     )
 
-                    # Expert safe control: ShieldPID tracking expert decision
                     exp_dec = {
                         "maneuver": labels["maneuver"],
                         "maneuver_idx": labels["maneuver_idx"],
@@ -205,6 +382,14 @@ def collect_e2e_sequence_dataset(
                     (steer, tb), gated = expert_ctrl.compute_control(
                         exp_dec, tel, dt=step_dt, shield_enabled=True
                     )
+                    if step_is_perturbed:
+                        steer = float(np.clip(steer + perturb_steer, -0.75, 0.75))
+                        perturb_rem -= 1
+                        if perturb_rem == 0:
+                            recovery_rem = 24
+                    elif recovery_rem > 0:
+                        recovery_rem -= 1
+
                     setattr(env, "_last_gated_maneuver", str(gated.get("maneuver", "keep_lane")))
                     setattr(
                         env.base_env,
@@ -214,7 +399,6 @@ def collect_e2e_sequence_dataset(
 
                     rgb, tel, _rew, done, info = env.step((steer, tb))
 
-                    # Advance mock fallback pose if needed
                     v_mps = float(tel.get("speed_kmh", 0.0)) / 3.6
                     sim_yaw = float(tel.get("heading_error", 0.0))
                     sim_x += v_mps * math.cos(sim_yaw) * step_dt
@@ -228,7 +412,6 @@ def collect_e2e_sequence_dataset(
 
                 ep_idx += 1
 
-                # Keep only crash-free episodes with sufficient length for authentic 3.0s future projection
                 min_ep_len = max(12, int(round(1.5 / max(step_dt, 0.02))))
                 if crashed or len(ep_frames) < min_ep_len:
                     dropped_episodes += 1
@@ -243,20 +426,28 @@ def collect_e2e_sequence_dataset(
                     handedness=handedness,
                 )
 
-                # Trim tail frames that lack at least 1.5s of authentic executed future motion
-                usable = [
-                    i
-                    for i in range(len(ep_frames))
-                    if valid_counts[i] >= 3
-                ]
+                usable = filter_dagger_recovery_indices(
+                    step_perturbed_flags=perturbed_flags,
+                    valid_counts=valid_counts,
+                    min_valid_steps=3,
+                )
                 if not usable:
-                    usable = list(range(len(ep_frames)))
+                    dropped_episodes += 1
+                    continue
 
-                ep_id = f"{simulator}_{ep_seed:04d}_e{kept_episodes:04d}"
+                base_ep_id = (
+                    f"{simulator}_{active_town if simulator == 'carla' else ep_seed}_e{kept_episodes:04d}"
+                )
+                seg_id = 0
+                prev_kept_step = -999
                 for i in usable:
                     if total_saved >= num_frames:
                         break
                     fr = ep_frames[i]
+                    if prev_kept_step >= 0 and int(fr["step"]) != prev_kept_step + 1:
+                        seg_id += 1
+                    prev_kept_step = int(fr["step"])
+                    ep_id = f"{base_ep_id}_g{seg_id}"
                     rel_img = f"images/{ep_id}_s{fr['step']:04d}.jpg"
                     bgr = cv2.cvtColor(fr["rgb"], cv2.COLOR_RGB2BGR)
                     cv2.imwrite(
@@ -278,25 +469,83 @@ def collect_e2e_sequence_dataset(
                         "future_valid_steps": int(valid_counts[i]),
                         "obstacles": fr["obstacles"],
                         "drivable_bounds": fr["drivable_bounds"],
+                        "is_recovery": bool(fr["is_recovery"]),
+                        "is_cf_aug": False,
                     }
                     meta_f.write(json.dumps(rec) + "\n")
                     total_saved += 1
+                    if fr["is_recovery"]:
+                        recovery_saved += 1
+
+                    # Training-only paired left/right counterfactual obstacle bypass augmentation
+                    if (
+                        cf_aug_max_pairs > 0
+                        and cf_pairs_saved < cf_aug_max_pairs
+                        and (i % 10 == 0)
+                        and float(fr["telemetry"].get("lead_distance_m", 60.0)) > 36.0
+                        and abs(float(fr["telemetry"].get("road_curvature", 0.0))) < 0.14
+                        and float(fr["telemetry"].get("speed_kmh", 0.0)) >= 18.0
+                        and bool(fr["telemetry"].get("left_lane_available", False))
+                        and bool(fr["telemetry"].get("right_lane_available", False))
+                    ):
+                        dist_cf = float(col_rng.uniform(17.5, 22.5))
+                        cf_pair = _build_counterfactual_bypass_pair(
+                            rgb=fr["rgb"],
+                            base_traj=fut_trajs[i],
+                            tel=fr["telemetry"],
+                            labels=fr["labels"],
+                            drivable_bounds=fr["drivable_bounds"],
+                            dist_m=dist_cf,
+                        )
+                        for item in cf_pair:
+                            cf_rel = f"images/cf_{base_ep_id}_s{fr['step']:04d}_{item['side_tag']}.jpg"
+                            cv2.imwrite(
+                                str(data_dir / cf_rel),
+                                cv2.cvtColor(item["rgb"], cv2.COLOR_RGB2BGR),
+                                [int(cv2.IMWRITE_JPEG_QUALITY), 92],
+                            )
+                            cf_rec = {
+                                "episode_id": f"cf_{base_ep_id}_{item['side_tag']}_{fr['step']:04d}",
+                                "seed": ep_seed,
+                                "simulator": simulator,
+                                "scenario": "cf_obstacle_pair",
+                                "step": 0,
+                                "step_dt": round(step_dt, 4),
+                                "image_path": cf_rel,
+                                "telemetry": item["telemetry"],
+                                "labels": item["labels"],
+                                "future_trajectory_6wp": item["future_trajectory_6wp"],
+                                "future_valid_steps": 6,
+                                "obstacles": item["obstacles"],
+                                "drivable_bounds": item["drivable_bounds"],
+                                "is_recovery": False,
+                                "is_cf_aug": True,
+                            }
+                            meta_f.write(json.dumps(cf_rec) + "\n")
+                        cf_pairs_saved += 1
 
                 kept_episodes += 1
                 if kept_episodes % 5 == 0 or total_saved >= num_frames:
                     elapsed = time.perf_counter() - t_start
                     fps = total_saved / max(elapsed, 1e-3)
                     print(
-                        f"[07_collect] frames={total_saved}/{num_frames} | "
-                        f"kept_eps={kept_episodes} | dropped_eps={dropped_episodes} | "
+                        f"[07_collect:{simulator}] frames={total_saved}/{num_frames} "
+                        f"(recov={recovery_saved}, cf_pairs={cf_pairs_saved}) | "
+                        f"kept_eps={kept_episodes} | dropped={dropped_episodes} | "
                         f"last_sc={sc_name} | rate={fps:.1f} fps",
                         flush=True,
                     )
     finally:
         env.close()
+        if launched_carla:
+            try:
+                carla_mgr.stop()
+            except Exception:
+                pass
 
     print(
-        f"[07_collect] Completed: {total_saved} frames across {kept_episodes} crash-free episodes "
+        f"[07_collect:{simulator}] Completed: {total_saved} real frames "
+        f"(recovery={recovery_saved}, cf_aug={cf_pairs_saved * 2}) across {kept_episodes} episodes "
         f"(dropped={dropped_episodes}) -> {meta_path}",
         flush=True,
     )
@@ -515,12 +764,23 @@ def main() -> None:
         type=str,
         default=str(PROJECT_ROOT / "configs" / "default.yaml"),
     )
-    parser.add_argument("--simulator", type=str, default="metadrive", choices=("metadrive", "carla"))
+    parser.add_argument(
+        "--simulator",
+        type=str,
+        default="metadrive",
+        choices=("metadrive", "carla", "both"),
+    )
     parser.add_argument("--data-dir", type=str, default=str(PROJECT_ROOT / "data_e2e"))
     parser.add_argument("--collect", action="store_true", help="Collect fresh contiguous 3D sequence data.")
     parser.add_argument("--num-frames", type=int, default=12000)
+    parser.add_argument("--metadrive-frames", type=int, default=11000)
+    parser.add_argument("--carla-frames", type=int, default=5000)
+    parser.add_argument("--dagger-ratio", type=float, default=0.45)
+    parser.add_argument("--cf-aug-max-pairs", type=int, default=450)
+    parser.add_argument("--carla-towns", type=str, default="Town01_Opt,Town05_Opt")
+    parser.add_argument("--auto-launch-carla", action="store_true")
     parser.add_argument("--start-seed", type=int, default=1000)
-    parser.add_argument("--num-scenarios", type=int, default=200)
+    parser.add_argument("--num-scenarios", type=int, default=300)
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=3e-4)
@@ -552,18 +812,52 @@ def main() -> None:
     hist_path = Path(args.history_json)
     hist_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # 1. Collect authentic sequence dataset if requested or absent
+    # 1. Collect authentic sequence dataset if requested or absent (strictly sequential for both)
     meta_path = data_dir / "metadata.jsonl"
     if args.collect or not meta_path.is_file():
-        collect_e2e_sequence_dataset(
-            cfg=cfg,
-            data_dir=data_dir,
-            num_frames=int(args.num_frames),
-            start_seed=int(args.start_seed),
-            num_scenarios=int(args.num_scenarios),
-            use_mock=use_mock,
-            simulator=args.simulator,
-        )
+        town_list = [t.strip() for t in str(args.carla_towns).split(",") if t.strip()]
+        if args.simulator == "both":
+            collect_e2e_sequence_dataset(
+                cfg=cfg,
+                data_dir=data_dir,
+                num_frames=int(args.metadrive_frames),
+                start_seed=int(args.start_seed),
+                num_scenarios=int(args.num_scenarios),
+                use_mock=use_mock,
+                simulator="metadrive",
+                dagger_ratio=float(args.dagger_ratio),
+                cf_aug_max_pairs=int(args.cf_aug_max_pairs),
+                append=False,
+            )
+            collect_e2e_sequence_dataset(
+                cfg=cfg,
+                data_dir=data_dir,
+                num_frames=int(args.carla_frames),
+                start_seed=int(args.start_seed),
+                num_scenarios=60,
+                use_mock=use_mock,
+                simulator="carla",
+                dagger_ratio=0.0,
+                carla_towns=town_list,
+                auto_launch_carla=bool(args.auto_launch_carla),
+                cf_aug_max_pairs=max(0, int(args.cf_aug_max_pairs) // 3),
+                append=True,
+            )
+        else:
+            collect_e2e_sequence_dataset(
+                cfg=cfg,
+                data_dir=data_dir,
+                num_frames=int(args.num_frames),
+                start_seed=int(args.start_seed),
+                num_scenarios=int(args.num_scenarios),
+                use_mock=use_mock,
+                simulator=args.simulator,
+                dagger_ratio=float(args.dagger_ratio) if args.simulator == "metadrive" else 0.0,
+                carla_towns=town_list,
+                auto_launch_carla=bool(args.auto_launch_carla),
+                cf_aug_max_pairs=int(args.cf_aug_max_pairs) if not use_mock else 0,
+                append=False,
+            )
 
     # 2. Instantiate full AutonomousDrivingSystem (exact 4,232,991 trainable params)
     system = AutonomousDrivingSystem(config=cfg, use_mock=use_mock).to(device)

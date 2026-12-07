@@ -144,10 +144,21 @@ class CarlaServerManager:
         return False
 
     def stop(self) -> None:
-        """Terminate only the CARLA server subprocess spawned by this manager."""
+        """Terminate only the CARLA server process tree spawned by this manager."""
         if self._proc is not None:
             try:
-                if self._proc.poll() is None:
+                pid = self._proc.pid
+                if os.name == "nt":
+                    # On Windows, CarlaUE4.exe spawns child CarlaUE4-Win64-Shipping.exe;
+                    # terminate the exact spawned process tree (/T) so port 2000 releases cleanly.
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=8.0,
+                        check=False,
+                    )
+                elif self._proc.poll() is None:
                     self._proc.terminate()
                     try:
                         self._proc.wait(timeout=5.0)

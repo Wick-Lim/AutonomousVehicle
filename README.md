@@ -30,6 +30,15 @@
   <sub>32.85 ms / 30.4 FPS (Synchronized Neural 32.40 ms + Control 0.45 ms; AoI Mean 39.25 ms) · 10/10 Paired, 47/50 (94.0%), and 93/100 (93.0%) Cross-Weather Completion in Zero-Actor-Query <code>vision_estimated</code> Mode · 0.094 m Vis / 0.085 m GT Cross-Track Error</sub>
 </p>
 
+### C. Stage-2 RL Pure E2E Trajectory (`Shield OFF`) vs. Hybrid Production Stack (`Shield ON`) (`Town03_Opt` & `Town10HD_Opt`)
+<p align="center">
+  <img src="assets/driving_demo_e2e_rl.gif" width="840" alt="CARLA 0.9.16 Stage-2 RL Pure E2E vs Hybrid Comparison Demo" />
+  <br/>
+  🎥 <b><a href="assets/driving_demo_e2e_rl.mp4">Watch Full H.264 MP4 Video (assets/driving_demo_e2e_rl.mp4 — Stage-2 RL Pure E2E Trajectory vs. Hybrid Shield ON with Live NAVSIM PDMS HUD)</a></b>
+  <br/>
+  <sub>RTX 4070 Ti (24.6–31.6 ms / 4,232,991 Trainable Params Unchanged) · [1/2] Unseen <code>Town03_Opt</code> Pure E2E Trajectory (Zero HD-Map PID, Zero Safety Shield): 100% Crash-Free, DS 77.4%, PDMS 0.8998 · [2/2] Unseen <code>Town10HD_Opt</code> Hybrid (Shield ON): 100% Crash-Free, DS 100.0%, PDMS 0.9771</sub>
+</p>
+
 ---
 
 ## 1. System Architecture (5-Stage Closed-Loop Pipeline)
@@ -146,8 +155,17 @@ python -m src.cli multiroute-bench --simulator both --auto-launch-carla --output
 
 # 4. Run CARLA evaluation with auto-launch, multi-sensor fusion, actuator lag, and SOTIF faults
 python -m src.cli eval --simulator carla --auto-launch-carla --perception-mode vision_radar_fusion --actuator-realism --fault-mode rain_streaks
+
+# 5. Stage-1 DAgger + CARLA mixed obstacle-aware E2E training & Stage-2 PPO/GRPO closed-loop RL
+python -m src.cli train-e2e --simulator both --auto-launch-carla --metadrive-frames 11000 --carla-frames 5000 --dagger-ratio 0.25 --epochs 16 --output-ckpt checkpoints/projector_e2e_stage1_v2.pt
+python -m src.cli finetune-rl --algo ppo --init-ckpt checkpoints/projector_e2e_stage1_v2.pt --total-steps 16384 --lr-actor 1.5e-5 --beta-kl 0.03 --max-approx-kl 0.03 --output-ckpt checkpoints/projector_e2e_ppo.pt
+python -m src.cli finetune-rl --algo grpo --grpo-group-size 4 --init-ckpt checkpoints/projector_e2e_stage1_v2.pt --total-steps 16384 --lr-actor 1.5e-5 --beta-kl 0.03 --max-approx-kl 0.03 --output-ckpt checkpoints/projector_e2e_grpo.pt
+
+# 6. Full 2x2 E2E+RL benchmark (Open-Loop, Counterfactual, MetaDrive 5000+ & CARLA Cross-Town) and Bench2Drive 15-Route Protocol Suite
+python -m src.cli e2e-bench --simulator both --auto-launch-carla --stage1-ckpt checkpoints/projector_e2e_stage1_v2.pt --stage2-ckpt checkpoints/projector_e2e_rl.pt --stage2-ppo-ckpt checkpoints/projector_e2e_ppo.pt --stage2-grpo-ckpt checkpoints/projector_e2e_grpo.pt --output-json logs/e2e_rl_benchmark_report.json
+python -m src.cli bench2drive-eval --projector-ckpt checkpoints/projector_e2e_rl.pt --temperature-ckpt checkpoints/temperature_e2e_rl.pt --modes pure_e2e_trajectory,hybrid_shield --max-routes 15 --auto-launch-carla --output-json logs/bench2drive_protocol_report.json
 ```
-> **Cockpit & Simulation Control Routes (`FastAPI`):** `GET /cockpit` (real-time interactive dashboard with 2D Click-to-Navigate A\* city map `#navMapCanvas`), `WS /ws/sim` (live telemetry, ego-frame BEV radar/BSM targets, active A\* route polyline & camera/safety stream), `GET /v1/sim/status`, and `POST /v1/sim/control` (switch simulator, CARLA town `Town01_Opt`–`Town10HD_Opt`, MetaDrive `map_blocks`, localization mode `hd_map`/`hybrid_fallback`/`mapless_vision`, live destination click re-route, physical roadblock spawn, `endless_tour`, weather, SOTIF faults, and perception mode at runtime).
+> **Cockpit & Simulation Control Routes (`FastAPI`):** `GET /cockpit` (real-time interactive dashboard with 2D Click-to-Navigate A\* city map `#navMapCanvas`, **live Model Profile switcher** (`v12_il_baseline`, `stage1_e2e_v2`, `stage2_e2e_ppo`, `stage2_e2e_grpo`, `stage2_e2e_rl`), one-click **`Pure E2E (Shield OFF)` vs. `Hybrid (Shield ON)`** toggle, and **live NAVSIM `PDMS` HUD**), `WS /ws/sim` (live telemetry, ego-frame BEV radar/BSM targets, 6-WP neural trajectory overlay, `pdms` subscores & camera/safety stream), `GET /v1/sim/status`, and `POST /v1/sim/control` (switch simulator, model profile, control mode, CARLA town `Town01_Opt`–`Town10HD_Opt`, MetaDrive `map_blocks`, localization mode `hd_map`/`hybrid_fallback`/`mapless_vision`, live destination click re-route, physical roadblock spawn, `endless_tour`, weather, SOTIF faults, and perception mode at runtime).
 
 ---
 
@@ -156,6 +174,8 @@ python -m src.cli eval --simulator carla --auto-launch-carla --perception-mode v
 ```text
 AutonomousVehicle/
 ├── assets/
+│   ├── driving_demo_e2e_rl.gif       # Inline GIF: Stage-2 RL Pure E2E (Shield OFF) vs. Hybrid (Shield ON) + PDMS HUD
+│   ├── driving_demo_e2e_rl.mp4       # H.264 MP4 of CARLA 0.9.16 Pure E2E vs. Hybrid Comparison
 │   ├── driving_demo_multiroute_mapless.gif # Inline GIF: Live A* Re-Route, Roadblock Bypass & Mapless Vision
 │   ├── driving_demo_multiroute_mapless.mp4 # H.264 MP4 of Multi-Town Dynamic A* & HD-Map-Dropout Takeover
 │   ├── driving_demo_carla_smooth.gif # Auto-playing inline GIF for 10-Scenario Urban FSD Suite
@@ -176,11 +196,20 @@ AutonomousVehicle/
 ├── src/
 │   ├── config.py                     # Pydantic v2 configuration validator & `AV_*` environment override loader
 │   ├── schemas.py                    # Typed runtime & FastAPI telemetry/control contracts with NaN sanitization
-│   ├── cli.py                        # Unified CLI (`doctor`, `serve`, `cockpit`, `stress-bench`, `multiroute-bench`, `export`)
+│   ├── cli.py                        # Unified CLI (`doctor`, `serve`, `cockpit`, `train-e2e`, `finetune-rl`, `e2e-bench`, `bench2drive-eval`, `stress-bench`, `multiroute-bench`)
 │   ├── api/
 │   │   ├── app.py                    # FastAPI server (`/healthz`, `/readyz`, `/v1/step`, `/cockpit`, `/ws/sim`, `/metrics`)
-│   │   └── cockpit_ui.py             # Interactive 3D Web Cockpit UI & 2D Click-to-Navigate A* City Mini-Map
+│   │   └── cockpit_ui.py             # Interactive 3D Web Cockpit UI, Model Profile Switcher, Pure E2E Toggle & Live PDMS HUD
+│   ├── benchmarks/
+│   │   ├── pdms_evaluator.py         # NAVSIM Predictive Driver Model Score (PDMS) evaluator (NC/DAC/EP/TTC/Comfort)
+│   │   ├── leaderboard_agent.py      # CARLA Leaderboard 2.0 / Bench2Drive AutonomousAgent (`DINOv2LayaLeaderboardAgent`)
+│   │   └── bench2drive_runner.py     # Bench2Drive 15-Route 5-Ability Protocol Runner & Leaderboard XML parser
+│   ├── rl/
+│   │   ├── rewards.py                # Closed-loop driving reward (progress, collision, TTC, lane, jerk, comfort)
+│   │   └── closed_loop_rl.py         # Stabilized PPO & GRPO trainer with IL-KL anchor, exact batched old_log_prob & KL early-stop
 │   ├── sim/
+│   │   ├── e2e_dataset.py            # Mixed MetaDrive-DAgger + CARLA episode-grouped Dataset & counterfactual augmentation
+│   │   ├── e2e_losses.py             # Differentiable obstacle-repulsion, lane corridor, curvature & ADE/FDE E2E losses
 │   │   ├── sensor_fusion.py          # 360-deg Vision + 4D Doppler Radar + Corner BSM MultiSensorFusionTracker
 │   │   ├── mapless_corridor.py       # Zero-parameter MaplessVisionCorridorEstimator & HD-map-dropout failover
 │   │   ├── actuator_and_faults.py    # 1st-order servo lag/rate/deadzone filter & SOTIF sensor/HD-map fault injector
@@ -201,6 +230,7 @@ AutonomousVehicle/
 │   │   ├── spatial_projector.py      # 4x9 AdaptiveAvgPool2d + ΔV_t/Δn_t + Decoupled AuxPerceptionHead
 │   │   └── laya_pilot.py             # Frozen Laya (395.21M) + discrete & 6-WP trajectory heads + v1.1 checkpoints
 │   ├── control/
+│   │   ├── e2e_trajectory_tracker.py # Zero-HD-Map Pure-Pursuit neural 6-WP trajectory tracker (`pure_e2e_trajectory`)
 │   │   ├── rust_backend.py           # Cross-platform `.so`/`.pyd`/`.dll` Rust loader with seamless pure-Python fallback
 │   │   ├── python_fallback.py        # Exact 1:1 pure-Python mirror of `autonomous_vehicle_rust`
 │   │   └── shield_pid.py             # Closing-rate AEB (dry/wet), Stop-and-Go CTH-ACC, Curvature FF PID (RustSafetyShieldPID)
@@ -211,6 +241,7 @@ AutonomousVehicle/
 │       └── logging_utils.py          # Structured JSON & console loggers
 ├── tests/
 │   ├── test_v8_verification.py       # 15 core verification tests (PyO3 Rust, OLS, AEB/ACC, Holm-Bonferroni, 01-04 pipeline)
+│   ├── test_e2e_trajectory_and_rl.py # 12 tests: E2E trajectory, DAgger filter, stabilized PPO/GRPO, Bench2Drive & Cockpit switcher
 │   ├── test_multiroute_and_mapless.py# Dynamic A* P2P re-routing, roadblock bypass, mapless zero-HD-leakage & cockpit UI tests
 │   ├── test_real_metadrive_and_cockpit.py # Real MetaDrive 3D closed-loop, curvilinear conflict & WebSocket cockpit tests
 │   ├── test_sim_fusion_and_metrics.py# 360-deg vision-radar fusion, SOTIF faults, actuator lag & ISO comfort tests
@@ -222,7 +253,12 @@ AutonomousVehicle/
 │   ├── build_rust.py                 # Automated Cargo release builder & backend self-test
 │   ├── 01_collect_data.py .. 04_evaluate_sim.py
 │   ├── 05_stress_benchmark.py        # Live 3D adversarial 6-scenario stress & fusion comparison benchmark
-│   └── 06_multiroute_benchmark.py    # Live 3D multi-block, multi-town P2P A* re-routing & mapless benchmark
+│   ├── 06_multiroute_benchmark.py    # Live 3D multi-block, multi-town P2P A* re-routing & mapless benchmark
+│   ├── 07_train_e2e_trajectory.py    # Stage-1 DAgger + CARLA mixed obstacle-aware E2E trainer
+│   ├── 08_finetune_rl.py             # Stage-2 stabilized PPO / GRPO closed-loop RL trainer with KL anchor
+│   ├── 09_e2e_benchmark.py           # Full 2x2 Open-Loop, Counterfactual, MetaDrive & CARLA E2E+RL benchmark
+│   ├── 10_bench2drive_eval.py        # Bench2Drive / CARLA Leaderboard 2.0 15-Route 5-Ability evaluation CLI
+│   └── 11_record_e2e_rl_demo.py      # CARLA 0.9.16 Pure E2E vs. Hybrid comparison showcase recorder
 ├── pyproject.toml                    # PEP 621 package metadata & `av-drive` entry point
 ├── Dockerfile / docker-compose.yml   # Multi-stage container build & Compose service definition
 ├── Makefile                          # Common build, test, export, lint & serve targets
@@ -292,6 +328,26 @@ Evaluated across **12 live 3D episodes** combining 3-block MetaDrive procedural 
 | **CARLA Multi-Town P2P (`Town10HD`, `Town03`, `Town04` Roadblock Bypass)** | 3 | **100.0% (3/3)** | **64.9% (720 steps)** | **5** | **63.7%** |
 | **CARLA `Town10HD_Opt` Pure `mapless_vision` + Live `hd_map_dropout`** | 2 | **100.0% (2/2)** | **100.0% Arrival (2/2)** | 0 | **68.8%** |
 | **Overall Combined (`python -m src.cli multiroute-bench --simulator both`)** | **12** | **100.0% (12/12)** | **88.3%** | **6** | **82.8%** ($36.1\text{ ms}$) |
+
+### 5.6. Obstacle-Aware End-to-End Trajectory Learning (`DAgger` + CARLA Mixed) & Closed-Loop RL (`PPO` vs. `GRPO`) — Full 2×2 Matrix (`e2e-bench`)
+Trained on **16,106 mixed real frames** (`11,000` MetaDrive DAgger recovery + paired counterfactual obstacle bypasses; `5,000` CARLA `Town01_Opt`/`Town05_Opt` strictly disjoint from evaluation towns) followed by **16,384 closed-loop RL steps** on RTX 4070 Ti (`24.6–31.6 ms`, **`4,232,991` trainable parameters strictly preserved**):
+
+| Model Profile (`4,232,991` Params) | Open-Loop `ADE_3s` / `FDE_3s` / `ECE` | Counterfactual Signed Shift (Consist.) | MetaDrive `5000..5011` Pure E2E (`Shield OFF`) `CF / DS / PDMS` | MetaDrive `5000..5011` Hybrid (`Shield ON`) `CF / DS / PDMS` | CARLA 3 Unseen Towns (`Town10HD`, `Town03`, `Town04`) `CF / DS / PDMS` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`v12_il_baseline` (`hybrid_prior`)** | $3.163\text{ m}$ / $7.469\text{ m}$ / $0.0820$ | $0.000\text{ m}$ ($0.0\%$) | $0.0\%$ / $2.6\%$ / $0.0000$ | $75.0\%$ / $49.6\%$ / $0.5810$ | Hybrid: $100.0\%$ / $95.9\%$ / $0.9665$ |
+| **`stage1_e2e_v2` (DAgger + CARLA Mixed)** | $2.425\text{ m}$ / $4.197\text{ m}$ / $0.0352$ | **$+0.072\text{ m}$ ($60.0\%$)** | **$50.0\%$** / $27.4\%$ / **$0.3736$** | **$91.7\%$** / $51.3\%$ / $0.7109$ | Pure E2E: $100.0\%$ / $68.3\%$ / $0.8601$ |
+| **`stage2_e2e_ppo` / `stage2_e2e_rl` (PPO + KL)** | **$2.404\text{ m}$ / $4.151\text{ m}$** / $0.0168$ | $+0.067\text{ m}$ ($45.0\%$, $\lvert\Delta y\rvert=0.103\text{ m}$) | $41.7\%$ / **$28.2\%$** / $0.3181$ | **$91.7\%$ / $51.9\%$ / $0.7134$** ($27.2\text{ ms}$) | Pure E2E: **$100.0\%$ / $71.1\%$ / $0.8722$**<br/>Hybrid: **$100.0\%$ / $100.0\%$ / $0.9798$** |
+| **`stage2_e2e_grpo` (GRPO $G=4$ + KL)** | $2.451\text{ m}$ / $4.227\text{ m}$ / **$0.0130$** | $+0.071\text{ m}$ ($50.0\%$) | $41.7\%$ / $27.8\%$ / $0.3148$ | **$91.7\%$** / $49.1\%$ / $0.7028$ (ISO **$84.7\%$**) | *(Evaluated via MetaDrive & Open-Loop)* |
+
+### 5.7. Bench2Drive / CARLA Leaderboard 2.0 Protocol Suite (Local CARLA 0.9.16, 15 Multi-Ability Routes, `Track.SENSORS` — Zero HD-Map)
+Executed live by driving `DINOv2LayaLeaderboardAgent` (`checkpoints/projector_e2e_rl.pt`) directly through the CARLA Leaderboard 2.0 `Track.SENSORS` callback contract (`setup -> sensors -> set_global_plan -> run_step -> VehicleControl`, **zero HD-map lateral queries**) across 15 unseen-town routes (`Town10HD_Opt`, `Town03_Opt`, `Town04_Opt`) spanning all 5 Bench2Drive abilities (`logs/bench2drive_protocol_report.json`):
+
+| `DINOv2LayaLeaderboardAgent` Mode (`Track.SENSORS`, 15 Routes) | Overall `DS` | Route `SR` | Crash-Free (`CF`) | Efficiency | Comfortness | Mean `PDMS` | Latency | 5-Ability `CF` (`Mrg / Ovt / EBrk / GWay / TSign`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`pure_e2e_trajectory` (`Shield OFF`, 100% Neural 6-WP Pure-Pursuit)** | $54.43\%$ | $0.0\%$ | **$80.0\%$ (12/15)** | $48.72\%$ | **$95.03\%$** | **$0.6204$** | **$34.07\text{ ms}$** | **`100% / 33.3% / 66.7% / 100% / 100%`** |
+| **`hybrid_shield` (`Shield ON`, Mapless Vision Corridor + 3D Radar)** | **$58.61\%$** | **$40.0\%$ (6/15)** | $66.67\%$ (10/15) | **$64.27\%$** | $77.18\%$ | $0.3618$ | $35.29\text{ ms}$ | `66.7% /` **`100%`** `/ 66.7% / 66.7% / 33.3%` |
+
+> *Note:* This suite follows the Bench2Drive / CARLA Leaderboard 2.0 `Track.SENSORS` protocol on a local CARLA 0.9.16 15-route multi-ability suite (not the official remote 220-route leaderboard server; external official route XML files are supported via `python -m src.cli bench2drive-eval --routes-xml <routes.xml>`). Under zero-HD-map `Track.SENSORS`, direct neural `pure_e2e_trajectory` achieves higher crash-free rate (`80.0%`), smoothness (`95.03%`), and `PDMS` (`0.6204`), whereas `hybrid_shield` boosts overtaking crash-free rate (`33.3% -> 100.0%`), driving score (`58.61%`), and full route arrival rate (`40.0%`).
 
 ---
 

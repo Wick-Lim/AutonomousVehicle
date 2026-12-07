@@ -326,9 +326,10 @@ def main() -> None:
     parser.add_argument("--grpo-group-size", type=int, default=4)
     parser.add_argument("--update-epochs", type=int, default=4)
     parser.add_argument("--minibatch-size", type=int, default=64)
-    parser.add_argument("--lr-actor", type=float, default=3e-5)
-    parser.add_argument("--lr-critic", type=float, default=1e-4)
-    parser.add_argument("--beta-kl", type=float, default=0.04)
+    parser.add_argument("--lr-actor", type=float, default=1.5e-5)
+    parser.add_argument("--lr-critic", type=float, default=8e-5)
+    parser.add_argument("--beta-kl", type=float, default=0.03)
+    parser.add_argument("--max-approx-kl", type=float, default=0.03)
     parser.add_argument("--eval-interval", type=int, default=3)
     parser.add_argument("--max-ep-steps", type=int, default=260)
     parser.add_argument(
@@ -382,6 +383,7 @@ def main() -> None:
         lr_actor=float(args.lr_actor),
         lr_critic=float(args.lr_critic),
         beta_kl=float(args.beta_kl),
+        max_approx_kl=float(args.max_approx_kl),
         device=device,
     )
 
@@ -649,12 +651,13 @@ def main() -> None:
                 if is_eval
                 else ""
             )
+            es_tag = " ES" if float(upd_stats.get("early_stopped", 0.0)) > 0.5 else ""
             print(
                 f"[Upd {update_idx:02d} | {total_steps_done:5d}/{args.total_steps}] "
                 f"ret={mean_ret:6.1f} | cf={cf_pct:5.1f}% | "
                 f"pi_loss={upd_stats['policy_loss']:+.4f} | clip={upd_stats['clip_frac']:.2f} | "
-                f"kl={upd_stats['kl_div']:.4f} | beta={upd_stats['beta_kl']:.3f} | "
-                f"std_y={lat_std:.3f}m | {upd_sec:.1f}s"
+                f"akl={upd_stats['approx_kl']:.4f}{es_tag} | kl={upd_stats['kl_div']:.4f} | "
+                f"beta={upd_stats['beta_kl']:.3f} | std_y={lat_std:.3f}m | {upd_sec:.1f}s"
                 f"{val_str}{best_tag}",
                 flush=True,
             )

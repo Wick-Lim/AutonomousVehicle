@@ -113,7 +113,9 @@ def _load_val_sample_frames(data_dir: Path, max_frames: int = 24) -> List[np.nda
         for line in f:
             line = line.strip()
             if line:
-                recs.append(json.loads(line))
+                rec = json.loads(line)
+                if not bool(rec.get("is_cf_aug", False)):
+                    recs.append(rec)
     if not recs:
         return []
     # Sample from last 15% (disjoint tail episodes)
@@ -351,6 +353,8 @@ def main() -> None:
     parser.add_argument("--v12-ckpt", type=str, default=str(PROJECT_ROOT / "checkpoints" / "projector_best.pt"))
     parser.add_argument("--v12-temp", type=str, default=str(PROJECT_ROOT / "checkpoints" / "temperature.pt"))
     parser.add_argument("--stage1-ckpt", type=str, default=str(PROJECT_ROOT / "checkpoints" / "projector_e2e_stage1.pt"))
+    parser.add_argument("--stage2-ppo-ckpt", type=str, default=None)
+    parser.add_argument("--stage2-grpo-ckpt", type=str, default=None)
     parser.add_argument("--stage2-ckpt", type=str, default=str(PROJECT_ROOT / "checkpoints" / "projector_e2e_rl.pt"))
     parser.add_argument("--stage2-temp", type=str, default=str(PROJECT_ROOT / "checkpoints" / "temperature_e2e_rl.pt"))
     parser.add_argument("--metadrive-episodes", type=int, default=12)
@@ -399,6 +403,28 @@ def main() -> None:
             "trajectory_mode": "obstacle_aware_e2e",
         },
     ]
+    if args.stage2_ppo_ckpt and Path(args.stage2_ppo_ckpt).is_file():
+        ppo_temp = Path(args.stage2_ppo_ckpt).with_name("temperature_e2e_ppo.pt")
+        candidates.append(
+            {
+                "name": "stage2_e2e_ppo",
+                "ckpt": args.stage2_ppo_ckpt,
+                "temp_ckpt": str(ppo_temp) if ppo_temp.is_file() else args.stage2_temp,
+                "decision_mode": "pure_neural",
+                "trajectory_mode": "obstacle_aware_e2e",
+            }
+        )
+    if args.stage2_grpo_ckpt and Path(args.stage2_grpo_ckpt).is_file():
+        grpo_temp = Path(args.stage2_grpo_ckpt).with_name("temperature_e2e_grpo.pt")
+        candidates.append(
+            {
+                "name": "stage2_e2e_grpo",
+                "ckpt": args.stage2_grpo_ckpt,
+                "temp_ckpt": str(grpo_temp) if grpo_temp.is_file() else args.stage2_temp,
+                "decision_mode": "pure_neural",
+                "trajectory_mode": "obstacle_aware_e2e",
+            }
+        )
 
     system = AutonomousDrivingSystem(config=cfg, use_mock=use_mock).to(device)
     n_trainable = sum(p.numel() for p in system.parameters() if p.requires_grad)

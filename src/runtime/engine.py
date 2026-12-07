@@ -44,6 +44,51 @@ from src.utils.seed import seed_everything
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _LOG = get_logger("autonomous_vehicle.runtime")
 
+MODEL_PROFILE_SPECS: Dict[str, Dict[str, Any]] = {
+    "v12_il_baseline": {
+        "label": "v12 IL Baseline (Hybrid Prior)",
+        "ckpt": "checkpoints/projector_best.pt",
+        "temp_ckpt": "checkpoints/temperature.pt",
+        "decision_mode": "hybrid_prior",
+        "trajectory_mode": "residual_regularizer",
+    },
+    "stage1_e2e": {
+        "label": "Stage-1 Obstacle-Aware E2E",
+        "ckpt": "checkpoints/projector_e2e_stage1.pt",
+        "temp_ckpt": None,
+        "decision_mode": "pure_neural",
+        "trajectory_mode": "obstacle_aware_e2e",
+    },
+    "stage1_e2e_v2": {
+        "label": "Stage-1 v2 (DAgger + CARLA)",
+        "ckpt": "checkpoints/projector_e2e_stage1_v2.pt",
+        "temp_ckpt": None,
+        "decision_mode": "pure_neural",
+        "trajectory_mode": "obstacle_aware_e2e",
+    },
+    "stage2_e2e_ppo": {
+        "label": "Stage-2 Closed-Loop PPO RL",
+        "ckpt": "checkpoints/projector_e2e_ppo.pt",
+        "temp_ckpt": "checkpoints/temperature_e2e_rl.pt",
+        "decision_mode": "pure_neural",
+        "trajectory_mode": "obstacle_aware_e2e",
+    },
+    "stage2_e2e_grpo": {
+        "label": "Stage-2 Closed-Loop GRPO RL",
+        "ckpt": "checkpoints/projector_e2e_grpo.pt",
+        "temp_ckpt": "checkpoints/temperature_e2e_rl.pt",
+        "decision_mode": "pure_neural",
+        "trajectory_mode": "obstacle_aware_e2e",
+    },
+    "stage2_e2e_rl": {
+        "label": "Stage-2 Best RL (Promoted)",
+        "ckpt": "checkpoints/projector_e2e_rl.pt",
+        "temp_ckpt": "checkpoints/temperature_e2e_rl.pt",
+        "decision_mode": "pure_neural",
+        "trajectory_mode": "obstacle_aware_e2e",
+    },
+}
+
 
 class InvalidImageError(ValueError):
     """Raised when client-supplied base64 or encoded image bytes cannot be decoded."""
@@ -179,6 +224,87 @@ class DrivingRuntimeEngine:
                 self.temperature_ckpt_loaded = str(temp_path)
             except Exception as exc:
                 _LOG.warning(f"Failed loading temperature checkpoint {temp_path}: {exc}")
+
+        self.active_model_profile: str = self._infer_active_profile()
+
+    def _infer_active_profile(self) -> str:
+        loaded = str(self.projector_ckpt_loaded or "").replace("\\", "/")
+        for name, spec in MODEL_PROFILE_SPECS.items():
+            if loaded.endswith(str(spec["ckpt"])):
+                return name
+        if self.system.laya.trajectory_mode == "obstacle_aware_e2e":
+            return "stage2_e2e_rl"
+        return "v12_il_baseline"
+
+    def get_available_model_profiles(self) -> Dict[str, Dict[str, Any]]:
+        """List all known model profiles and whether their checkpoint file exists locally."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for name, spec in MODEL_PROFILE_SPECS.items():
+            ckpt_p = PROJECT_ROOT / str(spec["ckpt"])
+            out[name] = {
+                "label": str(spec["label"]),
+                "available": bool(ckpt_p.is_file() or self.use_mock),
+                "decision_mode": str(spec["decision_mode"]),
+                "trajectory_mode": str(spec["trajectory_mode"]),
+                "checkpoint": str(spec["ckpt"]),
+            }
+        return out
+
+    def switch_model_profile(self, profile_name: str) -> Dict[str, Any]:
+        """Thread-safely swap adapter checkpoint & decision/trajectory modes at runtime."""
+        pname = str(profile_name or "").strip()
+        if pname not in MODEL_PROFILE_SPECS:
+            raise ValueError(
+                f"Unknown model profile '{pname}'. Expected one of {tuple(MODEL_PROFILE_SPECS.keys())}."
+            )
+        spec = MODEL_PROFILE_SPECS[pname]
+        ckpt_p = PROJECT_ROOT / str(spec["ckpt"])
+        temp_p = (PROJECT_ROOT / str(spec["temp_ckpt"])) if spec.get("temp_ckpt") else None
+
+        with self._model_lock:
+            if ckpt_p.is_file():
+                ckpt = self.system.load_adapter_checkpoint(
+                    ckpt_p, map_location=self.device, strict=False, restore_modes=False
+                )
+                self.projector_ckpt_loaded = str(ckpt_p)
+                self.aux_head_calibrated = bool(
+                    isinstance(ckpt, dict)
+                    and any(
+                        str(k).startswith("aux_head.")
+                        for k in (ckpt.get("projector_state_dict") or {}).keys()
+                    )
+                )
+            elif not self.use_mock:
+                raise FileNotFoundError(f"Checkpoint not found for profile '{pname}': {ckpt_p}")
+
+            self.system.set_policy_modes(
+                decision_mode=str(spec["decision_mode"]),
+                trajectory_mode=str(spec["trajectory_mode"]),
+            )
+            self.system.laya.set_temperatures(1.0, 1.0, 1.0, 0.0)
+            if temp_p is not None and temp_p.is_file():
+                self.system.load_temperature_checkpoint(temp_p, map_location=self.device)
+                self.temperature_ckpt_loaded = str(temp_p)
+            else:
+                self.temperature_ckpt_loaded = None
+            self.system.reset_temporal_buffer()
+            self.system.eval()
+            self.active_model_profile = pname
+
+        # Reset per-session temporal token buffers so new model weights do not diff against old tokens
+        with self._sessions_lock:
+            for ctx in self._sessions.values():
+                with ctx.lock:
+                    ctx.prev_visual_tokens = None
+
+        return {
+            "active_model_profile": self.active_model_profile,
+            "decision_mode": self.system.laya.decision_mode,
+            "trajectory_mode": self.system.laya.trajectory_mode,
+            "projector_ckpt_loaded": self.projector_ckpt_loaded,
+            "temperature_ckpt_loaded": self.temperature_ckpt_loaded,
+            "trainable_parameters": self.trainable_parameters,
+        }
 
     def warmup(self, passes: int = 2) -> None:
         """Warm up PyTorch graph & allocator for consistent low-jitter latency."""

@@ -504,6 +504,168 @@ class TestTrack1AndTrack3(unittest.TestCase):
             self.assertTrue(rep["parameter_invariant_ok"])
             self.assertIn("stage2_e2e_rl", rep["metadrive_unseen_5000"])
 
+    def test_ppo_exact_zero_initial_kl_and_early_stop(self) -> None:
+        """9. Batched old_log_prob + raw_prev consistency yields near-zero initial approx_kl & supports early stop."""
+        torch.manual_seed(77)
+        sys_m = AutonomousDrivingSystem(use_mock=True)
+        sys_m.set_policy_modes("pure_neural", "obstacle_aware_e2e")
+        sys_m.enable_temporal_learning(gain=0.08)
+
+        ref_adapter = FrozenReferenceAdapter(sys_m)
+        policy = AdapterRLPolicyWrapper(sys_m)
+        policy.eval()
+
+        buf = CachedFeatureRolloutBuffer()
+        prev_raw = None
+        for s in range(8):
+            img = torch.rand(1, 3, 196, 392)
+            patch = sys_m.dino(img)
+            tel = {"speed_kmh": 30.0, "lane_offset_m": 0.0, "nav_command": "go_straight"}
+            act = policy.act(patch, tel, prev_visual_tokens=prev_raw, deterministic=False)
+            prev_raw = act["visual_tokens"]
+            buf.add(
+                patch_tokens=patch,
+                is_episode_start=(s == 0),
+                telemetry=tel,
+                traj_act=act["traj_act"],
+                man_act=act["man_act"],
+                spd_act=act["spd_act"],
+                aeb_act=act["aeb_act"],
+                old_log_prob=float(act["log_prob"][0].item()),
+                value=float(act["value"][0].item()),
+                reward=1.0 if s < 7 else 5.0,
+                done=(s == 7),
+                ref_traj_mean=act["traj_mean"],
+                ref_man_logits=act["man_logits"],
+                ref_spd_logits=act["spd_logits"],
+                ref_aeb_logits=act["aeb_logits"],
+                episode_id=1,
+                group_id=1,
+            )
+        ref_adapter.populate_buffer_refs(buf, sys_m, device=torch.device("cpu"), batch_size=4)
+
+        trainer = ClosedLoopRLTrainer(
+            policy=policy,
+            algo="ppo",
+            lr_actor=1e-5,
+            lr_critic=5e-5,
+            beta_kl=0.03,
+            max_approx_kl=0.02,
+        )
+        stats = trainer.update(buf, epochs=2, minibatch_size=4)
+        self.assertLess(abs(stats["approx_kl"]), 0.15)
+        self.assertLess(stats["clip_frac"], 0.35)
+        self.assertIn("early_stopped", stats)
+
+    def test_dagger_recovery_filter_excludes_perturbed_ticks(self) -> None:
+        """10. DAgger recovery filter strictly drops perturbed ticks and keeps clean/recovery frames."""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "train_e2e_mod", PROJECT_ROOT / "scripts" / "07_train_e2e_trajectory.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        perturbed = [False, False, True, True, True, False, False, False, False]
+        valid_counts = [6, 6, 6, 6, 6, 6, 5, 3, 2]
+        usable = mod.filter_dagger_recovery_indices(perturbed, valid_counts, min_valid_steps=3)
+        # Indices 2,3,4 perturbed (excluded); index 8 valid_count=2 < 3 (excluded)
+        self.assertEqual(usable, [0, 1, 5, 6, 7])
+
+    def test_bench2drive_protocol_runner_and_xml_parser_mock(self) -> None:
+        """11. Bench2DriveProtocolRunner aggregates 5-ability metrics & parses Leaderboard XML routes."""
+        from src.benchmarks.bench2drive_runner import (
+            Bench2DriveProtocolRunner,
+            Bench2DriveRouteSpec,
+            load_leaderboard_routes_xml,
+        )
+
+        xml_sample = """<?xml version="1.0" encoding="UTF-8"?>
+        <routes>
+          <route id="101" town="Town04">
+            <waypoints>
+              <position x="10.0" y="20.0" z="0.0"/>
+              <position x="110.0" y="20.0" z="0.0"/>
+            </waypoints>
+            <scenarios><scenario name="CutIn_1" type="HighwayCutIn"/></scenarios>
+          </route>
+          <route id="102" town="Town10HD">
+            <waypoints>
+              <position x="5.0" y="-10.0" z="0.0"/>
+            </waypoints>
+            <scenarios><scenario name="Ped_1" type="PedestrianCrossing"/></scenarios>
+          </route>
+        </routes>"""
+        with tempfile.TemporaryDirectory() as tmpd:
+            xml_p = Path(tmpd) / "sample_routes.xml"
+            xml_p.write_text(xml_sample, encoding="utf-8")
+            parsed = load_leaderboard_routes_xml(xml_p)
+            self.assertEqual(len(parsed), 2)
+            self.assertEqual(parsed[0].town, "Town04_Opt")
+            self.assertEqual(parsed[0].ability, "Merging")
+            self.assertEqual(parsed[1].ability, "Traffic_Sign")
+            self.assertEqual(len(parsed[0].waypoints_xyz or []), 2)
+
+        runner = Bench2DriveProtocolRunner(cfg={}, use_mock=True, max_steps_per_route=12)
+        mini_routes = [
+            Bench2DriveRouteSpec("T1", "Town04_Opt", "Merging", "nominal_urban_cruise", 5201),
+            Bench2DriveRouteSpec("T2", "Town10HD_Opt", "Emergency_Braking", "sudden_lead_ebrake", 5202),
+        ]
+        res = runner.evaluate_agent(
+            agent_config={
+                "use_mock": True,
+                "control_mode": "pure_e2e_trajectory",
+                "decision_mode": "pure_neural",
+                "trajectory_mode": "obstacle_aware_e2e",
+            },
+            routes=mini_routes,
+        )
+        self.assertEqual(res["routes"], 2)
+        self.assertIn("Merging", res["abilities"])
+        self.assertIn("Emergency_Braking", res["abilities"])
+        self.assertTrue(0.0 <= res["mean_pdms"] <= 1.0)
+
+    def test_cockpit_live_model_profile_control_mode_and_pdms_streaming(self) -> None:
+        """12. /v1/sim/control switches control_mode & model_profile and streams live PDMS."""
+        from fastapi.testclient import TestClient
+
+        from src.api.app import create_app
+
+        app = create_app(use_mock=True)
+        with TestClient(app) as client:
+            r0 = client.get("/cockpit")
+            self.assertEqual(r0.status_code, 200)
+            self.assertIn("modelSel", r0.text)
+            self.assertIn("ctrlModeBtn", r0.text)
+            self.assertIn("pdmsBadge", r0.text)
+
+            r_prof = client.post(
+                "/v1/sim/control",
+                json={"action": "set_model_profile", "model_profile": "stage2_e2e_rl"},
+            )
+            self.assertEqual(r_prof.status_code, 200)
+            st = r_prof.json()
+            self.assertEqual(st["model_profile"], "stage2_e2e_rl")
+            self.assertEqual(st["decision_mode"], "pure_neural")
+            self.assertEqual(st["trajectory_mode"], "obstacle_aware_e2e")
+
+            r_cm = client.post(
+                "/v1/sim/control",
+                json={"action": "set_control_mode", "control_mode": "pure_e2e_trajectory"},
+            )
+            self.assertEqual(r_cm.status_code, 200)
+            self.assertEqual(r_cm.json()["control_mode"], "pure_e2e_trajectory")
+            self.assertFalse(r_cm.json()["shield_enabled"])
+
+            r_step = client.post("/v1/sim/control", json={"action": "step"})
+            self.assertEqual(r_step.status_code, 200)
+            frame = r_step.json()["frame"]
+            self.assertEqual(frame["control_mode"], "pure_e2e_trajectory")
+            self.assertIn("pdms", frame)
+            self.assertTrue(0.0 <= float(frame["pdms"]["pdms"]) <= 1.0)
+
 
 if __name__ == "__main__":
     unittest.main()

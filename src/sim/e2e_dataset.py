@@ -417,6 +417,11 @@ class ObstacleAwareSequenceDataset(Dataset):
                 w = max(w, 3.0)
             if abs(float(tel.get("road_curvature", 0.0))) >= 0.25:
                 w = max(w, 2.2)
+            # Upweight DAgger off-center recovery & synthetic paired obstacle avoidance frames
+            if bool(rec.get("is_recovery", False)):
+                w = max(w, 3.8)
+            if bool(rec.get("is_cf_aug", False)):
+                w = max(w, 3.5)
             # Upweight frames with strong real lateral avoidance in future trajectory
             traj = rec.get("future_trajectory_6wp", [])
             if traj and max(abs(float(wp[1])) for wp in traj) >= 1.2:
@@ -469,18 +474,26 @@ def split_records_by_episode(
     train_split: float = 0.85,
     seed: int = 42,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Split sequence records strictly by `episode_id` to prevent temporal frame leakage."""
+    """Split sequence records strictly by `episode_id` to prevent temporal frame leakage.
+
+    Synthetic counterfactual avoidance pairs (`is_cf_aug=True`) are restricted strictly
+    to the training split so validation metrics reflect 100% real 3D simulator episodes.
+    """
     ep_groups: Dict[Any, List[Dict[str, Any]]] = defaultdict(list)
+    cf_train_only: List[Dict[str, Any]] = []
     for g_idx, rec in enumerate(records):
         rec_copy = dict(rec)
         rec_copy.setdefault("global_idx", g_idx)
-        ep_groups[rec_copy.get("episode_id", 0)].append(rec_copy)
+        if bool(rec_copy.get("is_cf_aug", False)):
+            cf_train_only.append(rec_copy)
+        else:
+            ep_groups[rec_copy.get("episode_id", 0)].append(rec_copy)
 
     ep_ids = sorted(ep_groups.keys(), key=str)
     if len(ep_ids) <= 1:
         all_recs = [r for grp in ep_groups.values() for r in grp]
         cut = max(1, int(len(all_recs) * train_split))
-        return all_recs[:cut], all_recs[cut:] or all_recs[:1]
+        return all_recs[:cut] + cf_train_only, all_recs[cut:] or all_recs[:1]
 
     rng = np.random.default_rng(int(seed))
     perm = rng.permutation(len(ep_ids))
@@ -494,6 +507,7 @@ def split_records_by_episode(
             train_recs.extend(ep_groups[ep_id])
         else:
             val_recs.extend(ep_groups[ep_id])
+    train_recs.extend(cf_train_only)
     return train_recs, val_recs
 
 

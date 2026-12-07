@@ -177,6 +177,7 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
       <span>DINOv2 + SpatialProjector + Laya Closed-Loop 3D Cockpit</span>
       <span id="connBadge" class="badge warn">CONNECTING</span>
       <span id="simBadge" class="badge">METADRIVE</span>
+      <span id="modeBadge" class="badge ok">HYBRID SHIELD</span>
       <span id="latBadge" class="badge">0.0 ms</span>
     </div>
     <div class="toolbar">
@@ -222,8 +223,11 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
 
     <div class="card">
       <div class="card-title">
-        <span>ISO Safety &amp; Comfort Leaderboard</span>
-        <span id="scoreBadge" class="badge ok">Score: 100.0%</span>
+        <span>ISO Safety, Comfort &amp; NAVSIM PDMS</span>
+        <span style="display:flex; gap:5px;">
+          <span id="pdmsBadge" class="badge ok">PDMS: 1.000</span>
+          <span id="scoreBadge" class="badge ok">Score: 100.0%</span>
+        </span>
       </div>
       <div class="kpi-grid">
         <div class="kpi"><div class="kpi-label">Min TTC</div><div id="kTtc" class="kpi-val">99.0 s</div></div>
@@ -231,7 +235,7 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
         <div class="kpi"><div class="kpi-label">ISO Comfort</div><div id="kComfort" class="kpi-val">100.0%</div></div>
         <div class="kpi"><div class="kpi-label">Lead Range</div><div id="kLead" class="kpi-val">60.0 m</div></div>
         <div class="kpi"><div class="kpi-label">Progress</div><div id="kProg" class="kpi-val">0.0%</div></div>
-        <div class="kpi"><div class="kpi-label">Infractions</div><div id="kInf" class="kpi-val">0</div></div>
+        <div class="kpi"><div class="kpi-label">NAVSIM Subscores</div><div id="kPdmsSub" class="kpi-val" style="font-size:11px;">NC1 DA1 EP0 TT1</div></div>
       </div>
       <canvas id="sparkCanvas" width="440" height="155"></canvas>
     </div>
@@ -275,6 +279,17 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
         </select>
         <button id="shieldBtn" class="active" onclick="toggleShield()">Shield: ON</button>
         <button id="actBtn" class="active" onclick="toggleActuator()">Actuator Lag: ON</button>
+      </div>
+      <div class="btn-row">
+        <select id="modelSel" onchange="sendCmd({action:'set_model_profile', model_profile:this.value})">
+          <option value="stage2_e2e_rl">Policy: Stage-2 Best RL (Pure Neural)</option>
+          <option value="stage2_e2e_ppo">Policy: Stage-2 PPO RL</option>
+          <option value="stage2_e2e_grpo">Policy: Stage-2 GRPO RL</option>
+          <option value="stage1_e2e_v2">Policy: Stage-1 v2 (DAgger+CARLA)</option>
+          <option value="stage1_e2e">Policy: Stage-1 Obstacle-Aware E2E</option>
+          <option value="v12_il_baseline">Policy: v12 IL Baseline (Hybrid)</option>
+        </select>
+        <button id="ctrlModeBtn" class="active" onclick="toggleControlMode()">Mode: Hybrid (Shield ON)</button>
       </div>
     </div>
 
@@ -344,6 +359,7 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
     const proto = location.protocol === "https:" ? "wss" : "ws";
     let ws = null;
     let shieldOn = true;
+    let controlMode = "hybrid_shield";
     let actuatorOn = true;
     let endlessTourOn = false;
     let manualOn = false;
@@ -388,11 +404,22 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
 
     function applyStatus(st) {
       shieldOn = !!st.shield_enabled;
+      controlMode = st.control_mode || "hybrid_shield";
       actuatorOn = !!st.actuator_realism;
       endlessTourOn = !!st.endless_tour;
       document.getElementById("simSel").value = st.simulator || "metadrive";
       document.getElementById("scSel").value = st.scenario || "nominal_urban_cruise";
       document.getElementById("percSel").value = st.perception_mode || "vision_radar_fusion";
+      if (st.model_profile && document.getElementById("modelSel")) {
+        document.getElementById("modelSel").value = st.model_profile;
+      }
+      const cmBtn = document.getElementById("ctrlModeBtn");
+      if (cmBtn) {
+        const isPure = controlMode === "pure_e2e_trajectory";
+        cmBtn.textContent = isPure ? "Mode: Pure E2E (Shield OFF)" : "Mode: Hybrid (Shield ON)";
+        cmBtn.className = isPure ? "primary" : "active";
+        setBadge("modeBadge", isPure ? "PURE E2E [NO SHIELD]" : "HYBRID SHIELD", isPure ? "warn" : "ok");
+      }
       if (st.town && document.getElementById("townSel")) {
         document.getElementById("townSel").value = st.town;
       }
@@ -420,6 +447,10 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
     }
 
     function toggleShield() { sendCmd({ action: "set_shield", enabled: !shieldOn }); }
+    function toggleControlMode() {
+      const nextMode = controlMode === "pure_e2e_trajectory" ? "hybrid_shield" : "pure_e2e_trajectory";
+      sendCmd({ action: "set_control_mode", control_mode: nextMode });
+    }
     function toggleActuator() { sendCmd({ action: "set_actuator_realism", enabled: !actuatorOn }); }
     function toggleEndlessTour() { sendCmd({ action: "set_endless_tour", enabled: !endlessTourOn }); }
     function toggleManual() {
@@ -485,14 +516,20 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
       document.getElementById("kComfort").textContent = `${Number(ep.iso_comfort_rate_pct ?? 100).toFixed(1)}%`;
       document.getElementById("kLead").textContent = `${Number(tel.lead_distance_m ?? 60).toFixed(1)} m`;
       document.getElementById("kProg").textContent = `${Number(pkt.route_completion_pct ?? 0).toFixed(1)}%`;
-      document.getElementById("kInf").textContent = `${totalInf}`;
+      const pdms = pkt.pdms || {};
+      const pdmsVal = Number(pdms.pdms ?? 1.0);
+      setBadge("pdmsBadge", `PDMS: ${pdmsVal.toFixed(3)}`, pdmsVal >= 0.75 ? "ok" : (pdmsVal >= 0.4 ? "warn" : "danger"));
+      const subEl = document.getElementById("kPdmsSub");
+      if (subEl) {
+        subEl.textContent = `NC${Number(pdms.nc??1).toFixed(1)} DA${Number(pdms.dac??1).toFixed(1)} EP${Number(pdms.ep??0).toFixed(2)} C${Number(pdms.comfort??1).toFixed(2)}`;
+      }
       const ds = Number(ep.driving_score_pct ?? 100);
       setBadge("scoreBadge", `Score: ${ds.toFixed(1)}%`, ds >= 80 ? "ok" : (ds >= 50 ? "warn" : "danger"));
 
       const targets = pkt.radar_targets || [];
       document.getElementById("radarBadge").textContent = `${targets.length} Targets | L:${tel.blind_spot_left?"OCC":"CLR"} R:${tel.blind_spot_right?"OCC":"CLR"}`;
 
-      drawOverlayTraj(dec.predicted_trajectory || [], ctrl.shield_triggered);
+      drawOverlayTraj(dec.predicted_trajectory || [], ctrl.shield_triggered, pkt.control_mode === "pure_e2e_trajectory");
       drawBEV(targets, dec.predicted_trajectory || [], tel);
       drawNavMap(
         pkt.nav_state || {},
@@ -508,12 +545,12 @@ COCKPIT_HTML = r"""<!DOCTYPE html>
       drawSparklines();
     }
 
-    function drawOverlayTraj(wps, shieldTriggered) {
+    function drawOverlayTraj(wps, shieldTriggered, isPureE2E) {
       const c = document.getElementById("camOverlay");
       const ctx = c.getContext("2d");
       ctx.clearRect(0, 0, c.width, c.height);
       if (!wps || wps.length === 0) return;
-      ctx.strokeStyle = shieldTriggered ? "#ef4444" : "#22c55e";
+      ctx.strokeStyle = shieldTriggered ? "#ef4444" : (isPureE2E ? "#38bdf8" : "#22c55e");
       ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(c.width * 0.5, c.height - 8);

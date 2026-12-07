@@ -42,9 +42,9 @@ class AdapterRLPolicyWrapper(nn.Module):
     def __init__(
         self,
         system: AutonomousDrivingSystem,
-        init_log_std_x: float = -1.35,
-        init_log_std_y: float = -2.00,
-        init_log_std_v: float = 0.35,
+        init_log_std_x: float = -1.10,
+        init_log_std_y: float = -1.55,
+        init_log_std_v: float = 0.50,
     ) -> None:
         super().__init__()
         self.system = system
@@ -113,9 +113,14 @@ class AdapterRLPolicyWrapper(nn.Module):
         deterministic: bool = False,
         use_amp: bool = False,
     ) -> Dict[str, Any]:
-        """Sample (or take greedy mean of) joint trajectory + discrete decision action."""
-        device = patch_tokens.device
+        """Sample (or take greedy mean of) joint trajectory + discrete decision action.
+
+        Note: returns non-temporally-fused `raw_visual_tokens` (`use_temporal=False`)
+        under key `"visual_tokens"` so rollout temporal deltas match batched `evaluate_actions`
+        and `FrozenReferenceAdapter` bit-for-bit.
+        """
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+            raw_vis = self.system.projector(patch_tokens, use_temporal=False)
             out = self.system.forward_from_patch_tokens(
                 patch_tokens=patch_tokens,
                 telemetries=[telemetry],
@@ -154,7 +159,7 @@ class AdapterRLPolicyWrapper(nn.Module):
             "aeb_act": aeb_act.detach(),
             "log_prob": joint_lp.detach(),
             "value": value.detach(),
-            "visual_tokens": out["visual_tokens"].detach(),
+            "visual_tokens": raw_vis.detach(),
             "traj_mean": out["predicted_trajectory"].float().detach(),
             "man_logits": out["maneuver_logits"].float().detach(),
             "spd_logits": out["speed_logits"].float().detach(),
@@ -558,14 +563,15 @@ class ClosedLoopRLTrainer:
         self,
         policy: AdapterRLPolicyWrapper,
         algo: Literal["ppo", "grpo"] = "ppo",
-        lr_actor: float = 3e-5,
-        lr_critic: float = 1e-4,
+        lr_actor: float = 1.5e-5,
+        lr_critic: float = 8e-5,
         clip_eps: float = 0.15,
-        beta_kl: float = 0.04,
+        beta_kl: float = 0.03,
         target_kl: float = 0.25,
+        max_approx_kl: float = 0.03,
         entropy_coef: float = 0.005,
         value_coef: float = 0.5,
-        max_grad_norm: float = 1.0,
+        max_grad_norm: float = 0.75,
         device: Optional[torch.device] = None,
     ) -> None:
         self.policy = policy
@@ -575,6 +581,7 @@ class ClosedLoopRLTrainer:
         self.clip_eps = float(clip_eps)
         self.beta_kl = float(beta_kl)
         self.target_kl = float(target_kl)
+        self.max_approx_kl = float(max_approx_kl)
         self.entropy_coef = float(entropy_coef)
         self.value_coef = float(value_coef)
         self.max_grad_norm = float(max_grad_norm)
@@ -641,6 +648,41 @@ class ClosedLoopRLTrainer:
                 mod.eval()
 
         eff_bs = max(1, min(int(minibatch_size), n))
+        # Recompute exact batched old_log_prob under identical padding/AMP conditions
+        # so epoch 0 step 0 strictly satisfies ratio == 1.0000 and approx_kl == 0.0000
+        old_lp_chunks: List[torch.Tensor] = []
+        with torch.no_grad():
+            for start in range(0, n, eff_bs):
+                idxs_b = list(range(start, min(n, start + eff_bs)))
+                cur_p_b = torch.stack(
+                    [buffer.patch_tokens_fp16[i] for i in idxs_b], dim=0
+                ).to(device=self.device, dtype=torch.float32)
+                prev_p_b = torch.stack(
+                    [
+                        buffer.patch_tokens_fp16[buffer.prev_indices[i]]
+                        if buffer.prev_indices[i] >= 0
+                        else buffer.patch_tokens_fp16[i]
+                        for i in idxs_b
+                    ],
+                    dim=0,
+                ).to(device=self.device, dtype=torch.float32)
+                ev_b = self.policy.evaluate_actions(
+                    patch_tokens=cur_p_b,
+                    prev_patch_tokens=prev_p_b,
+                    telemetries=[buffer.telemetries[i] for i in idxs_b],
+                    traj_act=torch.stack([buffer.traj_acts[i] for i in idxs_b], dim=0).to(self.device),
+                    man_act=torch.stack([buffer.man_acts[i] for i in idxs_b], dim=0).to(self.device),
+                    spd_act=torch.stack([buffer.spd_acts[i] for i in idxs_b], dim=0).to(self.device),
+                    aeb_act=torch.stack([buffer.aeb_acts[i] for i in idxs_b], dim=0).to(self.device),
+                    ref_traj_mean=torch.stack([buffer.ref_traj_means[i] for i in idxs_b], dim=0).to(self.device),
+                    ref_man_logits=torch.stack([buffer.ref_man_logits[i] for i in idxs_b], dim=0).to(self.device),
+                    ref_spd_logits=torch.stack([buffer.ref_spd_logits[i] for i in idxs_b], dim=0).to(self.device),
+                    ref_aeb_logits=torch.stack([buffer.ref_aeb_logits[i] for i in idxs_b], dim=0).to(self.device),
+                    use_amp=use_amp,
+                )
+                old_lp_chunks.append(ev_b["log_prob"].detach().cpu().float())
+        old_lp_all = torch.cat(old_lp_chunks, dim=0)
+
         all_params = (
             self.policy.actor_parameters() + self.policy.critic_parameters()
             if self.algo == "ppo"
@@ -656,8 +698,10 @@ class ClosedLoopRLTrainer:
             "clip_frac": 0.0,
         }
         n_updates = 0
+        early_stopped = False
 
         for _ep in range(max(1, int(epochs))):
+            ep_approx_kls: List[float] = []
             perm = torch.randperm(n).tolist()
             for start in range(0, n, eff_bs):
                 idxs = perm[start : start + eff_bs]
@@ -747,10 +791,24 @@ class ClosedLoopRLTrainer:
                 stats["entropy"] += float(ent_mean.item())
                 stats["approx_kl"] += approx_kl
                 stats["clip_frac"] += clip_frac
+                ep_approx_kls.append(approx_kl)
                 n_updates += 1
+
+                if self.max_approx_kl > 0.0 and approx_kl > self.max_approx_kl * 2.0:
+                    early_stopped = True
+                    break
+
+            if early_stopped or (
+                self.max_approx_kl > 0.0
+                and ep_approx_kls
+                and float(np.mean(ep_approx_kls)) > self.max_approx_kl
+            ):
+                early_stopped = True
+                break
 
         denom = max(1, n_updates)
         res = {k: round(v / denom, 5) for k, v in stats.items()}
+        res["early_stopped"] = float(1.0 if early_stopped else 0.0)
 
         # Adaptive KL anchor scaling to prevent policy collapse while allowing improvement
         if res["kl_div"] > 1.8 * self.target_kl:

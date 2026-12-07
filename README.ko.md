@@ -30,6 +30,15 @@
   <sub>32.85 ms / 30.4 FPS (신경망 32.40 ms + 제어기 0.45 ms; 센서→액추에이터 AoI 평균 39.25 ms) · 액터 쿼리 없는 <code>vision_estimated</code> 모드 10/10 쌍, 47/50 (94.0%), 93/100 (93.0%) 교차 기상 완주 · 평균 횡방향 오차 0.094 m (Vis) / 0.085 m (GT)</sub>
 </p>
 
+### C. Stage-2 RL 순수 E2E 궤적 제어 (`Shield OFF`) vs. 하이브리드 프로덕션 스택 (`Shield ON`) (`Town03_Opt` & `Town10HD_Opt`)
+<p align="center">
+  <img src="assets/driving_demo_e2e_rl.gif" width="840" alt="CARLA 0.9.16 Stage-2 RL Pure E2E vs Hybrid Comparison Demo" />
+  <br/>
+  🎥 <b><a href="assets/driving_demo_e2e_rl.mp4">고화질 H.264 MP4 영상 보기 (assets/driving_demo_e2e_rl.mp4 — Stage-2 RL 순수 E2E 궤적 추종 vs. 하이브리드 실드 실시간 NAVSIM PDMS 비교)</a></b>
+  <br/>
+  <sub>RTX 4070 Ti (24.6–31.6 ms / 4,232,991 학습 파라미터 불변) · [1/2] 미관측 <code>Town03_Opt</code> 순수 E2E 궤적 제어 (HD맵 PID·안전 실드 OFF): 100% 무충돌, DS 77.4%, PDMS 0.8998 · [2/2] 미관측 <code>Town10HD_Opt</code> 하이브리드 (실드 ON): 100% 무충돌, DS 100.0%, PDMS 0.9771</sub>
+</p>
+
 ---
 
 ## 1. 시스템 아키텍처 (5-Stage Closed-Loop Pipeline)
@@ -146,8 +155,17 @@ python -m src.cli multiroute-bench --simulator both --auto-launch-carla --output
 
 # 4. CARLA 자동 서버 기동 + 멀티센서 융합 + 액추에이터 물리 지연 + SOTIF 결함 평가
 python -m src.cli eval --simulator carla --auto-launch-carla --perception-mode vision_radar_fusion --actuator-realism --fault-mode rain_streaks
+
+# 5. Stage-1 DAgger + CARLA 혼합 장애물 인지 E2E 학습 및 Stage-2 PPO/GRPO 폐루프 RL 파인튜닝
+python -m src.cli train-e2e --simulator both --auto-launch-carla --metadrive-frames 11000 --carla-frames 5000 --dagger-ratio 0.25 --epochs 16 --output-ckpt checkpoints/projector_e2e_stage1_v2.pt
+python -m src.cli finetune-rl --algo ppo --init-ckpt checkpoints/projector_e2e_stage1_v2.pt --total-steps 16384 --lr-actor 1.5e-5 --beta-kl 0.03 --max-approx-kl 0.03 --output-ckpt checkpoints/projector_e2e_ppo.pt
+python -m src.cli finetune-rl --algo grpo --grpo-group-size 4 --init-ckpt checkpoints/projector_e2e_stage1_v2.pt --total-steps 16384 --lr-actor 1.5e-5 --beta-kl 0.03 --max-approx-kl 0.03 --output-ckpt checkpoints/projector_e2e_grpo.pt
+
+# 6. 전체 2×2 E2E+RL 벤치마크 (Open-Loop, 반사실적 회피, MetaDrive 5000+ & CARLA 미관측 타운) 및 Bench2Drive 15-라우트 프로토콜 평가
+python -m src.cli e2e-bench --simulator both --auto-launch-carla --stage1-ckpt checkpoints/projector_e2e_stage1_v2.pt --stage2-ckpt checkpoints/projector_e2e_rl.pt --stage2-ppo-ckpt checkpoints/projector_e2e_ppo.pt --stage2-grpo-ckpt checkpoints/projector_e2e_grpo.pt --output-json logs/e2e_rl_benchmark_report.json
+python -m src.cli bench2drive-eval --projector-ckpt checkpoints/projector_e2e_rl.pt --temperature-ckpt checkpoints/temperature_e2e_rl.pt --modes pure_e2e_trajectory,hybrid_shield --max-routes 15 --auto-launch-carla --output-json logs/bench2drive_protocol_report.json
 ```
-> **시뮬레이션 콕핏·제어 엔드포인트 (`FastAPI`):** `GET /cockpit` (2D 클릭 내비게이션 도시 맵 `#navMapCanvas` 포함 실시간 대시보드), `WS /ws/sim` (실시간 카메라/레이더 BEV/활성 A\* 경로/안전 실드 스트림), `GET /v1/sim/status`, `POST /v1/sim/control` (시뮬레이터, CARLA 도시 `Town01_Opt`~`Town10HD_Opt`, MetaDrive `map_blocks`, 측위 모드 `hd_map`/`hybrid_fallback`/`mapless_vision`, 클릭 목적지 재탐색, 전방 도로 폐쇄 장애물 생성, `endless_tour`, 기상·결함·인지 모드 런타임 전환).
+> **시뮬레이션 콕핏·제어 엔드포인트 (`FastAPI`):** `GET /cockpit` (2D 클릭 내비게이션 도시 맵 `#navMapCanvas`, **실시간 모델 프로파일 전환기**(`v12_il_baseline`, `stage1_e2e_v2`, `stage2_e2e_ppo`, `stage2_e2e_grpo`, `stage2_e2e_rl`), 원클릭 **`Pure E2E (Shield OFF)` vs. `Hybrid (Shield ON)`** 토글, **실시간 NAVSIM `PDMS` HUD** 포함), `WS /ws/sim` (실시간 카메라/레이더 BEV/6-WP 신경망 궤적 오버레이/`pdms` 세부 점수/안전 실드 스트림), `GET /v1/sim/status`, `POST /v1/sim/control` (시뮬레이터, 모델 프로파일, 제어 모드, CARLA 도시 `Town01_Opt`~`Town10HD_Opt`, MetaDrive `map_blocks`, 측위 모드 `hd_map`/`hybrid_fallback`/`mapless_vision`, 클릭 목적지 재탐색, 전방 도로 폐쇄 장애물 생성, `endless_tour`, 기상·결함·인지 모드 런타임 전환).
 
 ---
 
@@ -156,6 +174,8 @@ python -m src.cli eval --simulator carla --auto-launch-carla --perception-mode v
 ```text
 AutonomousVehicle/
 ├── assets/
+│   ├── driving_demo_e2e_rl.gif       # 인라인 GIF: Stage-2 RL 순수 E2E (Shield OFF) vs. 하이브리드 (Shield ON) + PDMS HUD
+│   ├── driving_demo_e2e_rl.mp4       # CARLA 0.9.16 순수 E2E vs. 하이브리드 비교 H.264 MP4 영상
 │   ├── driving_demo_multiroute_mapless.gif # 인라인 GIF: 실시간 A* 재탐색, 도로 폐쇄 우회 및 순수 비전 맵리스 주행
 │   ├── driving_demo_multiroute_mapless.mp4 # 다중 도시 동적 A* 및 HD맵 드롭아웃 인계 H.264 MP4 영상
 │   ├── driving_demo_carla_smooth.gif # 10대 도심 FSD 시나리오 인라인 자동 재생 데모 GIF
@@ -176,11 +196,20 @@ AutonomousVehicle/
 ├── src/
 │   ├── config.py                     # Pydantic v2 설정 검증기 및 `AV_*` 환경 변수 오버라이드 로더
 │   ├── schemas.py                    # NaN/Inf 정제가 포함된 타입 안전 런타임·FastAPI 입출력 계약
-│   ├── cli.py                        # 통합 CLI (`doctor`, `serve`, `cockpit`, `stress-bench`, `multiroute-bench`, `export`)
+│   ├── cli.py                        # 통합 CLI (`doctor`, `serve`, `cockpit`, `train-e2e`, `finetune-rl`, `e2e-bench`, `bench2drive-eval`, `stress-bench`, `multiroute-bench`)
 │   ├── api/
 │   │   ├── app.py                    # FastAPI 추론 서버 (`/healthz`, `/readyz`, `/v1/step`, `/cockpit`, `/ws/sim`, `/metrics`)
-│   │   └── cockpit_ui.py             # 실시간 3D 웹 콕핏 대시보드 및 대화형 2D 클릭 내비게이션 A* 미니맵
+│   │   └── cockpit_ui.py             # 실시간 3D 웹 콕핏 대시보드, 모델 프로파일 전환기, 순수 E2E 토글 및 실시간 PDMS HUD
+│   ├── benchmarks/
+│   │   ├── pdms_evaluator.py         # NAVSIM Predictive Driver Model Score (PDMS) 평가기 (NC/DAC/EP/TTC/Comfort)
+│   │   ├── leaderboard_agent.py      # CARLA Leaderboard 2.0 / Bench2Drive AutonomousAgent (`DINOv2LayaLeaderboardAgent`)
+│   │   └── bench2drive_runner.py     # Bench2Drive 15-라우트 5대 능력 프로토콜 러너 및 공식 XML 라우트 파서
+│   ├── rl/
+│   │   ├── rewards.py                # 폐루프 주행 보상 함수 (진행률, 충돌, TTC, 차선, 저크, 쾌적률)
+│   │   └── closed_loop_rl.py         # IL-KL 앵커, 배치 old_log_prob 정합 및 KL 조기 종료가 적용된 안정화 PPO/GRPO 학습기
 │   ├── sim/
+│   │   ├── e2e_dataset.py            # MetaDrive-DAgger + CARLA 혼합 에피소드 분할 데이터셋 및 반사실적 증강
+│   │   ├── e2e_losses.py             # 미분 가능 장애물 회피 척력, 차선 코리더, 곡률 및 ADE/FDE E2E 손실 함수
 │   │   ├── sensor_fusion.py          # 360도 비전 + 4D 도플러 레이더 + 코너 BSM MultiSensorFusionTracker
 │   │   ├── mapless_corridor.py       # 무파라미터 MaplessVisionCorridorEstimator 및 HD맵 드롭아웃 무중단 인계
 │   │   ├── actuator_and_faults.py    # 1차 서보 지연·변화율·데드존 필터 및 SOTIF 센서/HD맵 결함 주입기
@@ -201,6 +230,7 @@ AutonomousVehicle/
 │   │   ├── spatial_projector.py      # 4x9 Adaptive Pooling + ΔV_t/Δn_t + 분리형 AuxPerceptionHead
 │   │   └── laya_pilot.py             # 동결 Laya (395.21M) + 이산/6-WP 궤적 헤드 + v1.1 원자적 체크포인트
 │   ├── control/
+│   │   ├── e2e_trajectory_tracker.py # HD맵 무의존 Pure-Pursuit 6-WP 신경망 궤적 추종 제어기 (`pure_e2e_trajectory`)
 │   │   ├── rust_backend.py           # `.so`/`.pyd`/`.dll` 교차 플랫폼 Rust 로더 및 자동 Python 폴백
 │   │   ├── python_fallback.py        # `autonomous_vehicle_rust`의 1:1 순수 Python 정합 구현체
 │   │   └── shield_pid.py             # 상대속도 연동 AEB(건조/젖은 노면), Stop-and-Go CTH-ACC, 곡률 FF PID (RustSafetyShieldPID)
@@ -211,6 +241,7 @@ AutonomousVehicle/
 │       └── logging_utils.py          # 구조화 JSON 및 콘솔 로거
 ├── tests/
 │   ├── test_v8_verification.py       # 15개 핵심 검증 테스트 (PyO3 Rust, OLS, AEB/ACC, Holm-Bonferroni, 01~04 파이프라인)
+│   ├── test_e2e_trajectory_and_rl.py # 12개 테스트: E2E 궤적, DAgger 필터, 안정화 PPO/GRPO, Bench2Drive 및 콕핏 전환기
 │   ├── test_multiroute_and_mapless.py# 동적 A* P2P 재탐색, 도로 폐쇄 우회, 순수 맵리스 무누수 및 콕핏 UI 테스트
 │   ├── test_real_metadrive_and_cockpit.py # 실제 MetaDrive 3D 폐루프, 곡선 충돌 기하 및 웹소켓 콕핏 테스트
 │   ├── test_sim_fusion_and_metrics.py# 360도 비전-레이더 융합, SOTIF 결함, 액추에이터 지연 및 ISO 쾌적률 테스트
@@ -222,7 +253,12 @@ AutonomousVehicle/
 │   ├── build_rust.py                 # 자동화된 Cargo 릴리스 빌드 및 백엔드 자가 진단 스크립트
 │   ├── 01_collect_data.py .. 04_evaluate_sim.py
 │   ├── 05_stress_benchmark.py        # 실시간 3D 6종 적대적 스트레스 및 센서 퓨전 비교 벤치마크
-│   └── 06_multiroute_benchmark.py    # 실시간 3D 다중 블록·다중 도시 P2P A* 재탐색 및 맵리스 비전 벤치마크
+│   ├── 06_multiroute_benchmark.py    # 실시간 3D 다중 블록·다중 도시 P2P A* 재탐색 및 맵리스 비전 벤치마크
+│   ├── 07_train_e2e_trajectory.py    # Stage-1 DAgger + CARLA 혼합 장애물 인지 E2E 궤적 학습기
+│   ├── 08_finetune_rl.py             # Stage-2 KL 앵커 안정화 PPO / GRPO 폐루프 강화학습 파인튜닝 스크립트
+│   ├── 09_e2e_benchmark.py           # 전체 2×2 Open-Loop, 반사실적 회피, MetaDrive & CARLA E2E+RL 통합 벤치마크
+│   ├── 10_bench2drive_eval.py        # Bench2Drive / CARLA Leaderboard 2.0 15-라우트 5대 능력 평가 CLI
+│   └── 11_record_e2e_rl_demo.py      # CARLA 0.9.16 순수 E2E vs. 하이브리드 비교 쇼케이스 영상 녹화 스크립트
 ├── pyproject.toml                    # PEP 621 패키지 메타데이터 및 `av-drive` 콘솔 엔트리포인트
 ├── Dockerfile / docker-compose.yml   # 멀티스테이지 컨테이너 빌드 및 Compose 서비스 구성
 ├── Makefile                          # 빌드, 테스트, 익스포트, 서빙 통합 타겟
@@ -292,6 +328,26 @@ MetaDrive 3-블록 연속 절차적 도로망, CARLA 3개 도시(`Town10HD_Opt`,
 | **CARLA 3개 도시 P2P (`Town10HD`, `Town03`, `Town04` 도로 폐쇄 우회)** | 3 | **100.0% (3/3)** | **64.9% (720스텝)** | **5회** | **63.7%** |
 | **CARLA `Town10HD_Opt` 순수 `mapless_vision` + 주행 중 `hd_map_dropout`** | 2 | **100.0% (2/2)** | **100.0% 전원 완주 (2/2)** | 0회 | **68.8%** |
 | **전체 통합 (`python -m src.cli multiroute-bench --simulator both`)** | **12** | **100.0% (12/12)** | **88.3%** | **6회** | **82.8%** ($36.1\text{ ms}$) |
+
+### 5.6. 장애물 인지 종단간(E2E) 궤적 학습 (`DAgger` + CARLA 혼합) 및 폐루프 강화학습 (`PPO` vs. `GRPO`) — 전체 2×2 매트릭스 (`e2e-bench`)
+**16,106개 실제 혼합 프레임**(MetaDrive DAgger 이탈 복구 및 쌍 반사실적 장애물 회피 `11,000`프레임 + 평가 타운과 엄격히 분리된 CARLA `Town01_Opt`/`Town05_Opt` `5,000`프레임) 학습 후 RTX 4070 Ti에서 **16,384 스텝 폐루프 RL** 파인튜닝을 수행한 결과(`24.6–31.6 ms`, **`4,232,991` 학습 가중치 100% 불변**):
+
+| 모델 프로파일 (`4,232,991` 가중치) | Open-Loop `ADE_3s` / `FDE_3s` / `ECE` | 반사실적 회피 부호 이동 (방향 일관성) | MetaDrive `5000..5011` 순수 E2E (`Shield OFF`) `CF / DS / PDMS` | MetaDrive `5000..5011` 하이브리드 (`Shield ON`) `CF / DS / PDMS` | CARLA 미관측 3개 타운 (`Town10HD`, `Town03`, `Town04`) `CF / DS / PDMS` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`v12_il_baseline` (`hybrid_prior`)** | $3.163\text{ m}$ / $7.469\text{ m}$ / $0.0820$ | $0.000\text{ m}$ ($0.0\%$) | $0.0\%$ / $2.6\%$ / $0.0000$ | $75.0\%$ / $49.6\%$ / $0.5810$ | 하이브리드: $100.0\%$ / $95.9\%$ / $0.9665$ |
+| **`stage1_e2e_v2` (DAgger + CARLA 혼합)** | $2.425\text{ m}$ / $4.197\text{ m}$ / $0.0352$ | **$+0.072\text{ m}$ ($60.0\%$)** | **$50.0\%$** / $27.4\%$ / **$0.3736$** | **$91.7\%$** / $51.3\%$ / $0.7109$ | 순수 E2E: $100.0\%$ / $68.3\%$ / $0.8601$ |
+| **`stage2_e2e_ppo` / `stage2_e2e_rl` (PPO + KL)** | **$2.404\text{ m}$ / $4.151\text{ m}$** / $0.0168$ | $+0.067\text{ m}$ ($45.0\%$, $\lvert\Delta y\rvert=0.103\text{ m}$) | $41.7\%$ / **$28.2\%$** / $0.3181$ | **$91.7\%$ / $51.9\%$ / $0.7134$** ($27.2\text{ ms}$) | 순수 E2E: **$100.0\%$ / $71.1\%$ / $0.8722$**<br/>하이브리드: **$100.0\%$ / $100.0\%$ / $0.9798$** |
+| **`stage2_e2e_grpo` (GRPO $G=4$ + KL)** | $2.451\text{ m}$ / $4.227\text{ m}$ / **$0.0130$** | $+0.071\text{ m}$ ($50.0\%$) | $41.7\%$ / $27.8\%$ / $0.3148$ | **$91.7\%$** / $49.1\%$ / $0.7028$ (ISO **$84.7\%$**) | *(MetaDrive 및 Open-Loop 기준 평가)* |
+
+### 5.7. Bench2Drive / CARLA Leaderboard 2.0 프로토콜 스위트 (로컬 CARLA 0.9.16, 15-라우트 5대 능력, `Track.SENSORS` — HD맵 무의존)
+`DINOv2LayaLeaderboardAgent`([projector_e2e_rl.pt](checkpoints/projector_e2e_rl.pt))를 CARLA Leaderboard 2.0 `Track.SENSORS` 콜백 규격(`setup -> sensors -> set_global_plan -> run_step -> VehicleControl`, **HD맵 횡방향 참조 0건**)으로 미관측 3개 도시(`Town10HD_Opt`, `Town03_Opt`, `Town04_Opt`) 15개 라우트·5대 핵심 능력에 걸쳐 실시간 평가한 결과(`logs/bench2drive_protocol_report.json`):
+
+| `DINOv2LayaLeaderboardAgent` 모드 (`Track.SENSORS`, 15 라우트) | 종합 `DS` | 완주율 `SR` | 무충돌률 `CF` | 효율성 `Eff` | 쾌적률 `Comf` | 평균 `PDMS` | 지연 시간 | 5대 능력별 `CF` (`합류 / 추월 / 긴급제동 / 양보 / 신호`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`pure_e2e_trajectory` (`Shield OFF`, 100% 신경망 6-WP Pure-Pursuit)** | $54.43\%$ | $0.0\%$ | **$80.0\%$ (12/15)** | $48.72\%$ | **$95.03\%$** | **$0.6204$** | **$34.07\text{ ms}$** | **`100% / 33.3% / 66.7% / 100% / 100%`** |
+| **`hybrid_shield` (`Shield ON`, 맵리스 비전 코리더 + 3D 레이더)** | **$58.61\%$** | **$40.0\%$ (6/15)** | $66.67\%$ (10/15) | **$64.27\%$** | $77.18\%$ | $0.3618$ | $35.29\text{ ms}$ | `66.7% /` **`100%`** `/ 66.7% / 66.7% / 33.3%` |
+
+> *참고:* 본 스위트는 로컬 CARLA 0.9.16 환경의 15-라우트 5대 능력 Bench2Drive / Leaderboard 2.0 `Track.SENSORS` 프로토콜 평가입니다(공식 원격 220-라우트 서버 점수와 구분되며, 외부 공식 XML 라우트 파일은 `python -m src.cli bench2drive-eval --routes-xml <routes.xml>`로 바로 연동 가능합니다). HD맵이 없는 `Track.SENSORS` 조건에서는 신경망 궤적 직접 추종(`pure_e2e_trajectory`)이 무충돌률(`80.0%`), 쾌적률(`95.03%`), `PDMS`(`0.6204`)에서 우위를 보이며, `hybrid_shield`는 3D 레이더 기반 도로 폐쇄 회피 덕분에 추월 무충돌률(`33.3% → 100.0%`), 주행 점수(`58.61%`), 목적지 완주율(`40.0%`)을 끌어올립니다.
 
 ---
 
